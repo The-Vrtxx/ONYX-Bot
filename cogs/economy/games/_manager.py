@@ -53,6 +53,23 @@ async def edit_game_message(interaction, **kwargs):
     return await interaction.response.edit_message(**kwargs)
 
 
+def game_result_embed(game_view, game, result_text):
+    """Keep blackjack cards visible in every final result message."""
+
+    if game == "blackjack" and callable(
+        getattr(game_view, "display", None)
+    ):
+        return game_view.display(
+            reveal=True,
+            result=result_text,
+        )
+
+    return make_embed(
+        GAME_NAMES.get(game, "ONYX ARCADE"),
+        result_text,
+    )
+
+
 class ArcadeManager:
     def __init__(self, bot):
         self.bot = bot
@@ -146,6 +163,7 @@ class ArcadeManager:
                             f"{result_text}\n\n"
                             "Your streak pot is unchanged."
                         ),
+                        game_view=game_view,
                     )
 
                 result_text += (
@@ -155,7 +173,9 @@ class ArcadeManager:
 
                 return await edit_game_message(
                     interaction,
-                    embed=make_embed("ONYX STREAK REVIEW", result_text),
+                    embed=game_result_embed(
+                        game_view, game, result_text
+                    ),
                     view=None,
                 )
 
@@ -183,9 +203,8 @@ class ArcadeManager:
 
             return await edit_game_message(
                 interaction,
-                embed=make_embed(
-                    GAME_NAMES.get(game, "ONYX ARCADE"),
-                    result_text,
+                embed=game_result_embed(
+                    game_view, game, result_text
                 ),
                 view=None,
             )
@@ -215,9 +234,8 @@ class ArcadeManager:
 
             return await edit_game_message(
                 interaction,
-                embed=make_embed(
-                    GAME_NAMES.get(game, "ONYX ARCADE"),
-                    result_text,
+                embed=game_result_embed(
+                    game_view, game, result_text
                 ),
                 view=None,
             )
@@ -250,6 +268,7 @@ class ArcadeManager:
                             "The next payout exceeds a configured arcade "
                             "limit, so you must cash out."
                         ),
+                        game_view=game_view,
                     )
 
                 result_text += (
@@ -259,7 +278,9 @@ class ArcadeManager:
 
                 return await edit_game_message(
                     interaction,
-                    embed=make_embed("ONYX STREAK REVIEW", result_text),
+                    embed=game_result_embed(
+                        game_view, game, result_text
+                    ),
                     view=None,
                 )
 
@@ -277,6 +298,7 @@ class ArcadeManager:
                     f"**{updated['multiplier_used']}x**\n"
                     f"New streak pot: **{money(updated['new_pot'])}**"
                 ),
+                game_view=game_view,
             )
 
         # First win: hold the winnings in a new optional streak.
@@ -316,9 +338,8 @@ class ArcadeManager:
 
             return await edit_game_message(
                 interaction,
-                embed=make_embed(
-                    GAME_NAMES.get(game, "ONYX ARCADE"),
-                    result_text,
+                embed=game_result_embed(
+                    game_view, game, result_text
                 ),
                 view=None,
             )
@@ -334,6 +355,7 @@ class ArcadeManager:
             created["streak"],
             game,
             prefix=result_text,
+            game_view=game_view,
         )
 
     async def show_decision(
@@ -342,6 +364,7 @@ class ArcadeManager:
         streak,
         previous_game=None,
         prefix="",
+        game_view=None,
     ):
         view = StreakDecisionView(
             bot=self.bot,
@@ -350,14 +373,35 @@ class ArcadeManager:
             launch_game=self.launch_streak_game,
         )
 
-        embed = await view.decision_embed()
+        decision_embed = await view.decision_embed()
 
-        if prefix:
-            embed.description = (
-                f"{prefix}\n\n"
-                "━━━━━━━━━━━━━━━━━━━━\n\n"
-                f"{embed.description}"
+        # Preserve revealed blackjack cards when displaying streak options.
+        if (
+            game_view is not None
+            and getattr(game_view, "game", None) == "blackjack"
+            and callable(getattr(game_view, "display", None))
+        ):
+            embed = game_view.display(
+                reveal=True,
+                result=prefix or "Blackjack round complete.",
             )
+            embed.add_field(
+                name="🔥 STREAK OPTIONS",
+                value=(
+                    decision_embed.description
+                    or "Choose your next action."
+                ),
+                inline=False,
+            )
+        else:
+            embed = decision_embed
+
+            if prefix:
+                embed.description = (
+                    f"{prefix}\n\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n\n"
+                    f"{embed.description}"
+                )
 
         return await edit_game_message(
             interaction,
