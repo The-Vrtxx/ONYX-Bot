@@ -872,13 +872,21 @@ class Economy(commands.Cog):
         )
 
         player_total = view.total(player)
-        dealer_total = view.total(dealer)
+        dealer_showing_ace = dealer[0][0] == "A"
 
-        if player_total == 21:
+        # A natural blackjack can be settled immediately when the dealer
+        # does not show an Ace. Against an Ace, preserve the insurance
+        # decision and let the player stand or take insurance.
+        player_natural_ready = (
+            player_total == 21
+            and (view.dealer_checked or not dealer_showing_ace)
+        )
+
+        if player_natural_ready:
             view.finished = True
             view.disable_controls()
 
-            if dealer_total == 21:
+            if view.dealer_blackjack:
                 paid = await pay_out(
                     self.bot,
                     ctx.author.id,
@@ -985,7 +993,14 @@ class Economy(commands.Cog):
                 view=view,
             )
 
-        if dealer_total == 21:
+        # A dealer showing a ten-value card has already been checked
+        # by BlackjackView. If the dealer has blackjack, settle now.
+        # An Ace-up dealer is intentionally left for the insurance flow.
+        if (
+            view.dealer_checked
+            and view.dealer_blackjack
+            and player_total != 21
+        ):
             view.finished = True
             view.disable_controls()
 
@@ -1008,6 +1023,8 @@ class Economy(commands.Cog):
                 view=view,
             )
 
+        # Includes Ace-up dealer hands, allowing insurance before
+        # the dealer's blackjack check is completed.
         await ctx.send(
             embed=view.display(),
             view=view,
