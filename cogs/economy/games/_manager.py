@@ -514,26 +514,34 @@ class ArcadeManager:
 
                 player_total = view.total(player)
                 dealer_total = view.total(dealer)
+                dealer_showing_ace = dealer[0][0] == "A"
 
-                if player_total == 21 and dealer_total == 21:
-                    view.finished = True
-                    view.disable_controls()
-
-                    await self.result_handler(
-                        interaction,
-                        view,
-                        "push",
-                        wager,
-                        (
-                            "🤝 Both you and the dealer have blackjack. "
-                            "Your streak pot is unchanged."
-                        ),
+                # A natural player hand against an Ace-up dealer must
+                # remain active so Insurance can be offered before peek.
+                player_natural_ready = (
+                    player_total == 21
+                    and (
+                        view.dealer_checked
+                        or not dealer_showing_ace
                     )
-                    return
+                )
 
-                if player_total == 21 and not view.dealer_blackjack:
+                if player_natural_ready:
                     view.finished = True
                     view.disable_controls()
+
+                    if view.dealer_blackjack:
+                        await self.result_handler(
+                            interaction,
+                            view,
+                            "push",
+                            wager,
+                            (
+                                "🤝 Both you and the dealer have blackjack. "
+                                "Your streak pot is unchanged."
+                            ),
+                        )
+                        return
 
                     await self.result_handler(
                         interaction,
@@ -544,10 +552,10 @@ class ArcadeManager:
                     )
                     return
 
-                # Only settle a dealer natural immediately if the
-                # dealer has completed its peek. An Ace-up dealer must
-                # first give the player the opportunity to buy insurance.
-                if dealer_total == 21 and view.dealer_checked:
+                # Only settle a dealer natural immediately when its peek
+                # has actually been completed. Ace-up remains eligible
+                # for the insurance decision first.
+                if view.dealer_checked and view.dealer_blackjack:
                     view.finished = True
                     view.disable_controls()
 
