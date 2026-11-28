@@ -531,7 +531,7 @@ class ArcadeManager:
                     )
                     return
 
-                if player_total == 21:
+                if player_total == 21 and not view.dealer_blackjack:
                     view.finished = True
                     view.disable_controls()
 
@@ -544,7 +544,10 @@ class ArcadeManager:
                     )
                     return
 
-                if dealer_total == 21:
+                # Only settle a dealer natural immediately if the
+                # dealer has completed its peek. An Ace-up dealer must
+                # first give the player the opportunity to buy insurance.
+                if dealer_total == 21 and view.dealer_checked:
                     view.finished = True
                     view.disable_controls()
 
