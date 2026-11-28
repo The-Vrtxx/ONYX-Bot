@@ -230,11 +230,19 @@ class BlackjackView(PlayerView):
             and not self.dealer_blackjack
         )
 
-        self.hit.disabled = not can_act
+        # A natural blackjack cannot be hit, doubled, split, or surrendered.
+        # Stand remains available so the dealer can complete the Ace-up peek.
+        natural_blackjack = (
+            self.is_natural(cards)
+            and not hand["split"]
+        )
+
+        self.hit.disabled = not can_act or natural_blackjack
         self.stand.disabled = not can_act
 
         self.double_down.disabled = not (
             can_act
+            and not natural_blackjack
             and len(cards) == 2
             and not hand["doubled"]
             and not hand["split_aces"]
@@ -242,6 +250,7 @@ class BlackjackView(PlayerView):
 
         self.split.disabled = not (
             can_act
+            and not natural_blackjack
             and len(cards) == 2
             and self.is_pair(cards)
             and len(self.hands) < self.MAX_HANDS
@@ -250,6 +259,7 @@ class BlackjackView(PlayerView):
 
         self.surrender.disabled = not (
             can_act
+            and not natural_blackjack
             and len(cards) == 2
             and not hand["doubled"]
             and not hand["split"]
