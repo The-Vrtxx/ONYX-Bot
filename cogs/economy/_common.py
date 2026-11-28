@@ -57,7 +57,7 @@ async def balance_line(bot, user_id):
 
 
 async def place_wager(bot, user_id, amount, source):
-    """Validate and deduct a normal game wager."""
+    """Validate and deduct a normal or additional arcade wager."""
 
     try:
         amount = int(amount)
@@ -73,9 +73,9 @@ async def place_wager(bot, user_id, amount, source):
             "error": "Enter a valid positive wager.",
         }
 
-    game = str(source).removesuffix("_wager").casefold()
+    source_name = str(source).casefold()
 
-    if game not in {
+    supported_games = {
         "blackjack",
         "slots",
         "dice",
@@ -84,7 +84,24 @@ async def place_wager(bot, user_id, amount, source):
         "roulette",
         "crash",
         "baccarat",
-    }:
+    }
+
+    # Normal wagers use names such as blackjack_wager.
+    game = source_name.removesuffix("_wager")
+
+    # Additional Blackjack wagers use names such as:
+    # blackjack_split, blackjack_double, blackjack_insurance.
+    if game not in supported_games:
+        game = next(
+            (
+                name
+                for name in supported_games
+                if source_name.startswith(f"{name}_")
+            ),
+            None,
+        )
+
+    if not game or game not in supported_games:
         return {
             "ok": False,
             "error": "This arcade game is not recognized.",
@@ -169,6 +186,7 @@ async def pay_out(
         }
 
     source_name = str(source).casefold()
+
     is_return = (
         source_name.endswith("_refund")
         or source_name.endswith("_push")
@@ -207,6 +225,7 @@ async def pay_out(
                     description="ONYX Arcade payout",
                     reference_id=reference,
                 )
+
             except ValueError as error:
                 return {
                     "ok": False,
@@ -234,6 +253,7 @@ class PlayerView(discord.ui.View):
         self.bet = int(bet)
         self.game = str(game)
         self.reference = str(reference)
+
         self.streak_id = (
             str(streak_id)
             if streak_id is not None
