@@ -1,3 +1,4 @@
+
 import discord
 from discord.ext import commands
 
@@ -9,12 +10,10 @@ from discord.ext import commands
 # Built-in discord.py aliases are intentionally left to their own commands.
 
 COMMAND_ALIASES = {
-    # ─────────────────────────────
     # Core / utility
-    # ─────────────────────────────
     "help": ["h", "cmds"],
     "ping": ["pi"],
-    "userinfo": ["ui", "whois"],
+    "ui": ["whois"],
     "serverinfo": ["si", "guildinfo"],
     "botinfo": ["bi"],
     "avatar": ["av", "pfp"],
@@ -23,9 +22,7 @@ COMMAND_ALIASES = {
     "prefix set": ["prset"],
     "prefix reset": ["prreset"],
 
-    # ─────────────────────────────
     # Moderation
-    # ─────────────────────────────
     "ban": ["b"],
     "kick": ["k"],
     "timeout": ["to"],
@@ -55,9 +52,7 @@ COMMAND_ALIASES = {
     "setupmute": ["smute"],
     "updatepermissions": ["uperm"],
 
-    # ─────────────────────────────
     # Jail / security
-    # ─────────────────────────────
     "jail": ["j"],
     "jailtime": ["jt"],
     "unjail": ["uj"],
@@ -95,9 +90,7 @@ COMMAND_ALIASES = {
     "security_set": ["secset"],
     "security_off": ["secoff"],
 
-    # ─────────────────────────────
     # Channels / server
-    # ─────────────────────────────
     "channel": ["ch"],
     "nuke": ["nk"],
     "channelcount": ["cc"],
@@ -150,9 +143,7 @@ COMMAND_ALIASES = {
     "audit": ["auditservers"],
     "enforce": ["enforcewl"],
 
-    # ─────────────────────────────
     # Administration / owner tools
-    # ─────────────────────────────
     "developer": ["devteam"],
     "developer add": ["deva"],
     "developer remove": ["devr"],
@@ -165,9 +156,7 @@ COMMAND_ALIASES = {
     "shh_whitelist_remove": ["shwr"],
     "shh_set_role": ["shsr"],
 
-    # ─────────────────────────────
     # Logging / welcome / engagement
-    # ─────────────────────────────
     "logging_set": ["logs"],
     "logging_remove": ["logr"],
     "logging_list": ["logl"],
@@ -180,9 +169,7 @@ COMMAND_ALIASES = {
     "autoresponse_remove": ["arrm"],
     "autoresponse_list": ["arlst"],
 
-    # ─────────────────────────────
     # Levels / prestige
-    # ─────────────────────────────
     "rank": ["rnk"],
     "leaderboard": ["lb", "top"],
     "prestige": ["prest"],
@@ -196,9 +183,7 @@ COMMAND_ALIASES = {
     "leveladmin xp remove": ["lvlrm"],
     "leveladmin reset": ["lvlreset"],
 
-    # ─────────────────────────────
     # Fun
-    # ─────────────────────────────
     "8ball": ["8b"],
     "coinflip": ["cf"],
     "roll": ["dice"],
@@ -227,9 +212,7 @@ COMMAND_ALIASES = {
     "pick": ["pickone"],
     "quote": ["qt"],
 
-    # ─────────────────────────────
     # Custom commands / embeds
-    # ─────────────────────────────
     "embed": ["emb"],
     "embed create": ["embc"],
     "copyembed": ["embcopy"],
@@ -237,15 +220,11 @@ COMMAND_ALIASES = {
     "custom_run": ["cr"],
     "custom_remove": ["crm"],
 
-    # ─────────────────────────────
     # Giveaways
-    # ─────────────────────────────
     "giveaway": ["gw"],
     "reroll": ["gr"],
 
-    # ─────────────────────────────
     # Reports / tickets
-    # ─────────────────────────────
     "setupreport": ["rsetup"],
     "setupcentralreports": ["rcsetup"],
     "report": ["rep"],
@@ -268,14 +247,10 @@ COMMAND_ALIASES = {
     "ticket category": ["tcat"],
     "ticket reopen": ["treopen"],
 
-    # ─────────────────────────────
     # Voice
-    # ─────────────────────────────
     "voicemaster_setup": ["vms"],
 
-    # ─────────────────────────────
     # Last.fm
-    # ─────────────────────────────
     "lastfm": ["lfm"],
     "lastfm connect": ["lfmc"],
     "lastfm finish": ["lfmf"],
@@ -322,13 +297,19 @@ class CommandAliases(commands.Cog):
                 term = search.casefold()
                 if (
                     term not in command_path.casefold()
-                    and not any(term in name.casefold() for name in short_names)
+                    and not any(
+                        term in name.casefold()
+                        for name in short_names
+                    )
                 ):
                     continue
 
             rows.append(
                 f"`{ctx.prefix}{command_path}` → "
-                + ", ".join(f"`{ctx.prefix}{name}`" for name in short_names)
+                + ", ".join(
+                    f"`{ctx.prefix}{name}`"
+                    for name in short_names
+                )
             )
 
         if not rows:
