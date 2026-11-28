@@ -1,19 +1,7 @@
 
-"""ONYX Casino Blackjack engine.
-
-Six-deck Blackjack with:
-- Natural Blackjack paying 3:2
-- Dealer stands on soft 17
-- Dealer peek when showing an Ace or ten-value card
-- Hit, Stand, Double Down, Split, Insurance, Late Surrender
-- Up to four hands
-- Split aces receive one card only and cannot be resplit
-- Wallet-funded additional wagers during streak rounds
-- Separate tracking for streak and wallet settlement
-"""
+"""ONYX Casino Blackjack engine."""
 
 import random
-
 import discord
 
 from cogs.economy._common import (
@@ -26,10 +14,7 @@ from cogs.economy._common import (
 
 
 class BlackjackView(PlayerView):
-    """Casino-style Blackjack game view."""
-
     SUITS = ("♠", "♥", "♦", "♣")
-
     RANKS = (
         ("2", 2), ("3", 3), ("4", 4), ("5", 5),
         ("6", 6), ("7", 7), ("8", 8), ("9", 9),
@@ -64,7 +49,7 @@ class BlackjackView(PlayerView):
         self.result_handler = result_handler
         self.deck = self.new_shoe()
 
-        # Deal from one shared six-deck shoe.
+        # All cards are drawn from one shared six-deck shoe.
         player[:] = [self.draw_card(), self.draw_card()]
         dealer[:] = [self.draw_card(), self.draw_card()]
 
@@ -73,11 +58,10 @@ class BlackjackView(PlayerView):
 
         self.hands = [
             self.make_hand(
-                cards=self.player,
-                bet=int(bet),
-                streak_bet=int(bet) if streak_id else 0,
-                wallet_bet=0 if streak_id else int(bet),
-                split=False,
+                self.player,
+                int(bet),
+                int(bet) if streak_id else 0,
+                0 if streak_id else int(bet),
             )
         ]
 
@@ -85,8 +69,11 @@ class BlackjackView(PlayerView):
         self.insurance_bet = 0
         self.insurance_settled = False
 
-        # Casino peek: dealer checks an Ace or ten-value upcard.
-        self.dealer_checked = self.dealer[0][1] in (10, 11)
+        # With an Ace showing, allow the player to choose insurance
+        # before the dealer reveals whether the hole card is Blackjack.
+        # With a ten-value card, perform the peek immediately.
+        self.dealer_checked = self.dealer[0][1] == 10
+
         self.dealer_blackjack = (
             self.is_natural(self.dealer)
             if self.dealer_checked
@@ -97,7 +84,6 @@ class BlackjackView(PlayerView):
         self.extra_payouts = 0
         self.streak_return = 0
         self.wallet_return = 0
-
         self.round_settled = False
         self.player_blackjack = self.is_natural(self.player)
 
@@ -130,7 +116,6 @@ class BlackjackView(PlayerView):
 
     @classmethod
     def new_shoe(cls):
-        """Create and shuffle six complete standard decks."""
         cards = []
 
         for _ in range(cls.DECK_COUNT):
@@ -143,13 +128,12 @@ class BlackjackView(PlayerView):
 
     @classmethod
     def draw(cls):
-        """Compatibility helper for older callers."""
+        """Compatibility helper for existing callers."""
         rank, value = random.choice(cls.RANKS)
         suit = random.choice(cls.SUITS)
         return rank, value, suit
 
     def draw_card(self):
-        """Draw from the current shoe."""
         if not self.deck:
             self.deck = self.new_shoe()
 
@@ -209,12 +193,36 @@ class BlackjackView(PlayerView):
     def current_cards(self):
         return self.current["cards"]
 
+    async def check_dealer_peek(self, interaction):
+        """Check an Ace-up dealer before the player's next action."""
+
+        if self.dealer_checked:
+            if self.dealer_blackjack:
+                await self.finish(
+                    interaction,
+                    dealer_plays=False,
+                )
+                return True
+
+            return False
+
+        self.dealer_checked = True
+        self.dealer_blackjack = self.is_natural(self.dealer)
+
+        if self.dealer_blackjack:
+            await self.settle_insurance()
+            await self.finish(
+                interaction,
+                dealer_plays=False,
+            )
+            return True
+
+        return False
+
     def refresh_controls(self):
         hand = self.current
         cards = hand["cards"]
 
-        # A dealer blackjack discovered during the peek ends
-        # the round before the player can take another action.
         can_act = (
             not self.finished
             and not self.settling
@@ -248,13 +256,15 @@ class BlackjackView(PlayerView):
         )
 
         self.insurance.disabled = not (
-            can_act
+            not self.finished
+            and not self.settling
             and self.active_hand == 0
             and len(cards) == 2
             and len(self.hands) == 1
             and self.dealer[0][0] == "A"
             and self.insurance_bet == 0
             and not self.insurance_settled
+            and not self.dealer_checked
         )
 
         self.next_hand.disabled = not (
@@ -290,6 +300,7 @@ class BlackjackView(PlayerView):
 
         for index, hand in enumerate(self.hands):
             value = self.total(hand["cards"])
+
             active = (
                 " ◀ CURRENT HAND"
                 if index == self.active_hand and not self.finished
@@ -297,6 +308,7 @@ class BlackjackView(PlayerView):
             )
 
             status = ""
+
             if hand["finished"]:
                 status = f"\n**Result:** {hand['result']}"
 
@@ -354,7 +366,6 @@ class BlackjackView(PlayerView):
         )
 
     async def wallet_wager(self, interaction, amount, source):
-        """Deduct an additional wager from regular ONYX Credits."""
         amount = int(amount)
 
         if amount <= 0:
@@ -381,7 +392,6 @@ class BlackjackView(PlayerView):
         return True
 
     async def wallet_payout(self, amount, source):
-        """Return wallet-funded winnings using a unique reference."""
         amount = int(amount)
 
         if amount <= 0:
@@ -412,18 +422,17 @@ class BlackjackView(PlayerView):
 
         self.insurance_settled = True
 
-        if not self.insurance_bet:
-            return
-
-        if self.dealer_blackjack:
-            # 2:1 profit plus return of the original insurance wager.
-            await self.wallet_payout(
+        if self.insurance_bet and self.dealer_blackjack:
+            # 2:1 winnings plus return of the insurance stake.
+            paid = await self.wallet_payout(
                 self.insurance_bet * 3,
                 "blackjack_insurance_payout",
             )
 
+            if not paid:
+                self.insurance_error = True
+
     def calculate_hand_return(self, hand, multiplier):
-        """Calculate returns without mixing streak and wallet funds."""
         multiplier = float(multiplier)
 
         streak_return = int(hand["streak_bet"] * multiplier)
@@ -434,15 +443,13 @@ class BlackjackView(PlayerView):
         hand["payout"] = streak_return + wallet_return
 
     def build_settlement(self):
-        """Create the manager-facing settlement breakdown."""
+        streak_return = 0
+        wallet_return = 0
+        wallet_wagers = self.insurance_bet
+
         streak_wins = 0
         streak_losses = 0
         streak_pushes = 0
-
-        streak_return = 0
-        wallet_return = 0
-
-        wallet_wagers = self.insurance_bet
 
         for hand in self.hands:
             wallet_wagers += hand["wallet_bet"]
@@ -451,10 +458,7 @@ class BlackjackView(PlayerView):
             wallet_return += hand["wallet_return"]
 
             if hand["streak_bet"]:
-                if hand["result"] in (
-                    "Win",
-                    "Natural Blackjack",
-                ):
+                if hand["result"] in ("Win", "Natural Blackjack"):
                     streak_wins += 1
                 elif hand["result"] == "Push":
                     streak_pushes += 1
@@ -499,8 +503,8 @@ class BlackjackView(PlayerView):
 
         try:
             if not self.dealer_checked:
-                self.dealer_blackjack = self.is_natural(self.dealer)
                 self.dealer_checked = True
+                self.dealer_blackjack = self.is_natural(self.dealer)
 
             await self.settle_insurance()
 
@@ -576,10 +580,13 @@ class BlackjackView(PlayerView):
                 f"{money(settlement['wallet_return'])}",
             ])
 
+            if getattr(self, "insurance_error", False):
+                result_lines.append(
+                    "⚠️ Insurance payout needs administrator review."
+                )
+
             result = "\n".join(result_lines)
 
-            # Streak outcomes are based only on the original
-            # streak-funded hand, never wallet-funded split hands.
             original = self.hands[0]
 
             if self.streak_id:
@@ -669,8 +676,8 @@ class BlackjackView(PlayerView):
         if self.finished or self.settling:
             return
 
-        if self.dealer_blackjack:
-            return await self.finish(interaction, dealer_plays=False)
+        if await self.check_dealer_peek(interaction):
+            return
 
         hand = self.current
 
@@ -698,8 +705,8 @@ class BlackjackView(PlayerView):
         if self.finished or self.settling:
             return
 
-        if self.dealer_blackjack:
-            return await self.finish(interaction, dealer_plays=False)
+        if await self.check_dealer_peek(interaction):
+            return
 
         self.current["finished"] = True
         await self.advance_or_finish(interaction)
@@ -712,6 +719,9 @@ class BlackjackView(PlayerView):
     )
     async def double_down(self, interaction, button):
         if self.finished or self.settling:
+            return
+
+        if await self.check_dealer_peek(interaction):
             return
 
         hand = self.current
@@ -753,6 +763,9 @@ class BlackjackView(PlayerView):
         if self.finished or self.settling:
             return
 
+        if await self.check_dealer_peek(interaction):
+            return
+
         hand = self.current
 
         if (
@@ -791,13 +804,11 @@ class BlackjackView(PlayerView):
             split_aces=splitting_aces,
         )
 
-        # Split aces receive exactly one card each.
         if splitting_aces:
             hand["finished"] = True
             new_hand["finished"] = True
 
         self.hands.insert(self.active_hand + 1, new_hand)
-
         await self.advance_or_finish(interaction)
 
     @discord.ui.button(
@@ -816,6 +827,7 @@ class BlackjackView(PlayerView):
             or len(self.current["cards"]) != 2
             or len(self.hands) != 1
             or self.insurance_bet
+            or self.dealer_checked
         ):
             return await interaction.response.send_message(
                 "Insurance is not available at this stage of the hand.",
@@ -858,6 +870,9 @@ class BlackjackView(PlayerView):
         if self.finished or self.settling:
             return
 
+        if await self.check_dealer_peek(interaction):
+            return
+
         hand = self.current
 
         if (
@@ -868,17 +883,6 @@ class BlackjackView(PlayerView):
             return await interaction.response.send_message(
                 "Surrender is only available on your original first two cards.",
                 ephemeral=True,
-            )
-
-        # Dealer peek happens before late surrender is accepted.
-        if not self.dealer_checked:
-            self.dealer_checked = True
-            self.dealer_blackjack = self.is_natural(self.dealer)
-
-        if self.dealer_blackjack:
-            return await self.finish(
-                interaction,
-                dealer_plays=False,
             )
 
         hand["surrendered"] = True
