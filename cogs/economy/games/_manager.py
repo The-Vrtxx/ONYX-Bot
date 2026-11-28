@@ -91,11 +91,9 @@ class ArcadeManager:
             log.exception("Could not record ONYX arcade round.")
             return False
 
-        # Do not count duplicate callbacks as additional arcade activity.
         if not recorded:
             return True
 
-        # Achievement failures must never interfere with game settlement.
         try:
             from cogs.achievements.arcade_bridge import (
                 record_arcade_result,
@@ -136,6 +134,36 @@ class ArcadeManager:
 
         game = str(game_view.game)
         streak_id = getattr(game_view, "streak_id", None)
+
+        blackjack_settlement = (
+            getattr(game_view, "settlement", None)
+            if game == "blackjack"
+            else None
+        )
+
+        # A streak Blackjack round can contain wallet-funded split or
+        # double-down hands. Pay those returns separately from the pot.
+        if streak_id and blackjack_settlement:
+            wallet_return = int(
+                blackjack_settlement.get("wallet_return", 0)
+            )
+
+            if wallet_return > 0:
+                wallet_paid = await pay_out(
+                    self.bot,
+                    user_id,
+                    wallet_return,
+                    "blackjack_streak_sidehand_payout",
+                    f"{game_view.reference}:wallet-sidehands",
+                    display_name=display_name,
+                    username=username,
+                )
+
+                if not wallet_paid or not wallet_paid.get("ok"):
+                    result_text += (
+                        "\n\n⚠️ Wallet-funded hand returns need "
+                        "administrator review."
+                    )
 
         # A push leaves a continued streak pot unchanged.
         if outcome == "push":
@@ -208,6 +236,28 @@ class ArcadeManager:
                 ),
                 view=None,
             )
+
+        # A regular Blackjack round can be a net loss while one split
+        # hand still returns Credits. Pay those winning hand returns.
+        if outcome == "loss" and not streak_id and blackjack_settlement:
+            partial_return = int(payout)
+
+            if partial_return > 0:
+                partial_paid = await pay_out(
+                    self.bot,
+                    user_id,
+                    partial_return,
+                    "blackjack_partial_hand_returns",
+                    f"{game_view.reference}:partial-returns",
+                    display_name=display_name,
+                    username=username,
+                )
+
+                if not partial_paid or not partial_paid.get("ok"):
+                    result_text += (
+                        "\n\n⚠️ Some winning hand returns need "
+                        "administrator review."
+                    )
 
         # A loss ends a continued streak.
         if outcome == "loss":
