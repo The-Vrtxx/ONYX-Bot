@@ -7,7 +7,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 WIDTH = 1100
-HEIGHT = 760
+HEIGHT = 820
 
 BG_TOP = (8, 18, 32)
 BG_BOTTOM = (13, 35, 49)
@@ -266,13 +266,6 @@ def render_blackjack_table(
         "DEALER",
     )
 
-    dealer_total = (
-        str(sum(card[1] for card in dealer))
-        if reveal
-        else "?"
-    )
-
-    # The authoritative total is added by the view in the footer text.
     draw.text(
         (825, 153),
         "REVEALED" if reveal else "HOLE CARD HIDDEN",
@@ -317,7 +310,7 @@ def render_blackjack_table(
     rows = (hand_count + columns - 1) // columns
 
     gap_x = 18
-    gap_y = 16
+    gap_y = 18
     panel_x = 42
     panel_y = 415
 
@@ -325,9 +318,13 @@ def render_blackjack_table(
         1016 - gap_x * (columns - 1)
     ) // columns
 
+    available_height = (
+        HEIGHT - panel_y - 62 - gap_y * (rows - 1)
+    )
+
     panel_height = min(
-        145,
-        (HEIGHT - panel_y - 35 - gap_y * (rows - 1)) // rows,
+        175,
+        available_height // rows,
     )
 
     for index, hand in enumerate(hands):
@@ -358,11 +355,13 @@ def render_blackjack_table(
             active=active,
         )
 
+        # Reserve a dedicated card area beneath the hand title.
         cards = hand.get("cards", [])
-        card_x = x + 20
-        card_y = y + 53
+        card_x = x + 22
+        card_y = y + 57
 
         scale = 0.53 if columns == 2 else 0.62
+        card_gap = 9
 
         for card in cards[:8]:
             card_width, _ = draw_card(
@@ -372,61 +371,86 @@ def render_blackjack_table(
                 card=card,
                 scale=scale,
             )
-            card_x += card_width + 8
+            card_x += card_width + card_gap
 
+        # Keep the hand total on the right, clear of the cards.
         hand_total = hand.get("total", 0)
+
+        total_text = f"TOTAL  {hand_total}"
+        total_box = draw.textbbox(
+            (0, 0),
+            total_text,
+            font=FONT_SMALL,
+        )
+        total_width = total_box[2] - total_box[0]
 
         draw.text(
             (
-                x + panel_width - 150,
-                y + 62,
+                x + panel_width - total_width - 22,
+                y + 64,
             ),
-            f"TOTAL  {hand_total}",
+            total_text,
             font=FONT_SMALL,
             fill=TEAL if active else WHITE,
         )
 
+        # Status is placed below the card area, not over the cards.
         status = hand.get("result")
 
         if status:
-            draw.text(
-                (x + 20, y + panel_height - 31),
-                str(status).upper(),
-                font=FONT_SMALL,
-                fill=TEAL if status in (
-                    "Win",
-                    "Natural Blackjack",
-                    "Push",
-                ) else MUTED,
-            )
+            status_text = str(status).upper()
         elif active:
-            draw.text(
-                (x + 20, y + panel_height - 31),
-                "YOUR MOVE",
-                font=FONT_SMALL,
-                fill=TEAL,
+            status_text = "YOUR MOVE"
+        elif hand.get("finished"):
+            status_text = "HAND COMPLETE"
+        else:
+            status_text = "WAITING"
+
+        status_color = (
+            TEAL
+            if active or status in (
+                "Win",
+                "Natural Blackjack",
+                "Push",
             )
+            else MUTED
+        )
+
+        draw.text(
+            (
+                x + 22,
+                y + panel_height - 34,
+            ),
+            status_text,
+            font=FONT_SMALL,
+            fill=status_color,
+        )
 
     # Footer
     footer_y = HEIGHT - 32
 
     if streak:
-        draw.text(
-            (48, footer_y - 2),
-            "STREAK ROUND  •  ORIGINAL STREAK POT AT RISK",
-            font=FONT_SMALL,
-            fill=TEAL,
+        footer_text = (
+            "STREAK ROUND  •  ORIGINAL STREAK POT AT RISK"
         )
+        footer_color = TEAL
     else:
-        draw.text(
-            (48, footer_y - 2),
-            "ONYX CASINO  •  PLAY RESPONSIBLY",
-            font=FONT_SMALL,
-            fill=MUTED,
-        )
+        footer_text = "ONYX CASINO  •  PLAY RESPONSIBLY"
+        footer_color = MUTED
+
+    draw.text(
+        (48, footer_y - 2),
+        footer_text,
+        font=FONT_SMALL,
+        fill=footer_color,
+    )
 
     if result:
-        overlay = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+        overlay = Image.new(
+            "RGBA",
+            (WIDTH, HEIGHT),
+            (0, 0, 0, 0),
+        )
         overlay_draw = ImageDraw.Draw(overlay)
 
         rounded(
@@ -446,6 +470,7 @@ def render_blackjack_table(
         )
 
         short_result = str(result).replace("\n", "  •  ")
+
         overlay_draw.text(
             (205, 380),
             short_result[:72],
