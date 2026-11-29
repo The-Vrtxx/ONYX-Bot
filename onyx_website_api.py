@@ -331,6 +331,16 @@ async def ensure_tables(pool):
             CHECK (version >= 1)
         )
     """)
+    await pool.execute("""
+        CREATE TABLE IF NOT EXISTS onyx_seasonal_sections (
+            section_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
 
     await pool.execute("""
         ALTER TABLE onyx_asset_catalog
@@ -845,6 +855,27 @@ async def shop_catalog(request):
             ORDER BY category, sort_order, display_name
         """)
 
+        section_rows = await conn.fetch("""
+            SELECT section_id, name, sort_order
+            FROM onyx_seasonal_sections
+            WHERE is_active=TRUE
+            ORDER BY sort_order, name
+        """)
+
+    active_sections = {
+        row["section_id"]
+        for row in section_rows
+    }
+
+    seasonal_sections = [
+        {
+            "section_id": row["section_id"],
+            "name": row["name"],
+            "sort_order": int(row["sort_order"] or 0)
+        }
+        for row in section_rows
+    ]
+
     catalog = []
 
     for row in rows:
@@ -864,6 +895,16 @@ async def shop_catalog(request):
 
         if not isinstance(metadata, dict):
             metadata = {}
+
+        # Hide seasonal items assigned to inactive sections.
+        seasonal_section = metadata.get("seasonal_section")
+
+        if (
+            category == "event"
+            and seasonal_section
+            and seasonal_section not in active_sections
+        ):
+            continue
 
         slot = SLOTS.get(category)
         column = slot[0] if slot else None
@@ -911,7 +952,8 @@ async def shop_catalog(request):
         "credits": data["credits"],
         "items": catalog,
         "owned": data["owned"],
-        "equipped": data["equipped"]
+        "equipped": data["equipped"],
+        "seasonal_sections": seasonal_sections
     })
 
 
@@ -944,7 +986,8 @@ async def buy_item(request):
                         display_name,
                         price_tokens,
                         price_credits,
-                        currency_mode
+                        currency_mode,
+                        metadata_json
                     FROM onyx_asset_catalog
                     WHERE category=$1
                       AND item_id=$2
@@ -957,6 +1000,33 @@ async def buy_item(request):
                         "That shop item does not exist.",
                         404
                     )
+    # Do not allow purchases from hidden seasonal sections.
+                if category == "event":
+                    metadata = asset["metadata_json"] or "{}"
+
+                    if isinstance(metadata, str):
+                        try:
+                            metadata = json.loads(metadata)
+                        except (TypeError, json.JSONDecodeError):
+                            metadata = {}
+
+                    if not isinstance(metadata, dict):
+                        metadata = {}
+
+                    seasonal_section = metadata.get("seasonal_section")
+
+                    if seasonal_section:
+                        section_active = await conn.fetchval("""
+                            SELECT is_active
+                            FROM onyx_seasonal_sections
+                            WHERE section_id=$1
+                        """, seasonal_section)
+
+                        if not section_active:
+                            return json_error(
+                                "This seasonal section is currently unavailable.",
+                                404
+                            )
 
                 name = asset["display_name"]
                 token_cost = int(asset["price_tokens"])
