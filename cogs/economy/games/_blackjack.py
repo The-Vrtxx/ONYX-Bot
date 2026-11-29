@@ -1,5 +1,5 @@
 
-"""ONYX Casino Blackjack engine."""
+"""ONYX Casino Blackjack — futuristic ONYX table interface."""
 
 import random
 import discord
@@ -11,6 +11,13 @@ from cogs.economy._common import (
     pay_out,
     place_wager,
 )
+
+
+ONYX_DARK = discord.Color.from_rgb(12, 18, 29)
+ONYX_TEAL = discord.Color.from_rgb(0, 210, 190)
+ONYX_GREEN = discord.Color.from_rgb(20, 190, 130)
+ONYX_RED = discord.Color.from_rgb(220, 70, 85)
+ONYX_MUTED = discord.Color.from_rgb(95, 115, 135)
 
 
 class BlackjackView(PlayerView):
@@ -49,7 +56,6 @@ class BlackjackView(PlayerView):
         self.result_handler = result_handler
         self.deck = self.new_shoe()
 
-        # All cards are drawn from one shared six-deck shoe.
         player[:] = [self.draw_card(), self.draw_card()]
         dealer[:] = [self.draw_card(), self.draw_card()]
 
@@ -69,11 +75,7 @@ class BlackjackView(PlayerView):
         self.insurance_bet = 0
         self.insurance_settled = False
 
-        # With an Ace showing, allow the player to choose insurance
-        # before the dealer reveals whether the hole card is Blackjack.
-        # With a ten-value card, perform the peek immediately.
         self.dealer_checked = self.dealer[0][1] == 10
-
         self.dealer_blackjack = (
             self.is_natural(self.dealer)
             if self.dealer_checked
@@ -173,17 +175,51 @@ class BlackjackView(PlayerView):
         return aces > 0 and value <= 21
 
     @staticmethod
-    def format_hand(hand, hide_second=False):
-        result = []
+    def card_display(card, hidden=False):
+        """Render a compact playing card for the ONYX table."""
 
-        for index, card in enumerate(hand):
-            if hide_second and index == 1:
-                result.append("`[ ?? ]`")
-            else:
-                rank, _value, suit = card
-                result.append(f"`[ {rank} {suit} ]`")
+        if hidden:
+            return (
+                "```"
+                "┌─────────┐\n"
+                "│ ░░░░░░░ │\n"
+                "│ ░ ONYX ░ │\n"
+                "│ ░░░░░░░ │\n"
+                "└─────────┘"
+                "```"
+            )
 
-        return "　".join(result)
+        rank, _value, suit = card
+        red = suit in ("♥", "♦")
+        suit_text = f"{suit}"
+
+        return (
+            "```"
+            "┌─────────┐\n"
+            f"│ {rank:<2}      │\n"
+            f"│    {suit_text}    │\n"
+            f"│      {rank:>2} │\n"
+            "└─────────┘"
+            "```"
+        )
+
+    @classmethod
+    def cards_display(cls, cards, hide_second=False):
+        output = []
+
+        for index, card in enumerate(cards):
+            output.append(
+                cls.card_display(
+                    card,
+                    hidden=hide_second and index == 1,
+                )
+            )
+
+        return "\n".join(output)
+
+    @staticmethod
+    def suit_name(card):
+        return card[2]
 
     @property
     def current(self):
@@ -192,6 +228,138 @@ class BlackjackView(PlayerView):
     @property
     def current_cards(self):
         return self.current["cards"]
+
+    def table_embed(self, reveal=False, result=""):
+        """Build the main ONYX Blackjack table display."""
+
+        dealer_total = self.total(self.dealer) if reveal else "?"
+
+        embed = discord.Embed(
+            title="◆ ONYX CASINO  /  BLACKJACK",
+            description=(
+                "```ansi\n"
+                "\u001b[1;36m"
+                "      O N Y X   G A M I N G\n"
+                "\u001b[0m"
+                "\u001b[1;37m"
+                "  BLACKJACK TABLE  •  SIX DECK SHOE\n"
+                "\u001b[0m"
+                "```\n"
+                f"**TABLE WAGER**  `{money(self.bet)}`     "
+                f"**HANDS**  `{len(self.hands)}/{self.MAX_HANDS}`\n"
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            ),
+            color=ONYX_TEAL,
+        )
+
+        dealer_status = (
+            "DEALER • REVEALED"
+            if reveal
+            else "DEALER • HOLE CARD HIDDEN"
+        )
+
+        embed.add_field(
+            name=f"♠  {dealer_status}  •  {dealer_total}",
+            value=self.cards_display(
+                self.dealer,
+                hide_second=not reveal,
+            ),
+            inline=False,
+        )
+
+        embed.add_field(
+            name="━━━━━━━━  YOUR HANDS  ━━━━━━━━",
+            value=(
+                "Your active hand is marked with the teal indicator."
+            ),
+            inline=False,
+        )
+
+        for index, hand in enumerate(self.hands):
+            cards = hand["cards"]
+            hand_total = self.total(cards)
+
+            is_active = (
+                index == self.active_hand
+                and not self.finished
+                and not hand["finished"]
+            )
+
+            marker = "🟢" if is_active else "▫️"
+            status = ""
+
+            if hand["finished"]:
+                status = f"\n**STATUS:** {hand['result']}"
+
+            if hand["doubled"]:
+                status += "\n**DOUBLE DOWN:** Active"
+
+            if hand["split_aces"]:
+                status += "\n**SPLIT ACES:** One-card limit"
+
+            if hand["surrendered"]:
+                status += "\n**SURRENDERED:** Half wager returned"
+
+            embed.add_field(
+                name=(
+                    f"{marker}  HAND {index + 1}  •  "
+                    f"{hand_total}  •  {money(hand['bet'])}"
+                ),
+                value=(
+                    f"{self.cards_display(cards)}"
+                    f"{status or '```ansi\n\u001b[1;36mIN PLAY\u001b[0m\n```' if is_active else status}"
+                ),
+                inline=True,
+            )
+
+        if self.insurance_bet:
+            embed.add_field(
+                name="🛡️ INSURANCE",
+                value=(
+                    f"`{money(self.insurance_bet)}`\n"
+                    + (
+                        "Dealer Blackjack covered"
+                        if self.dealer_blackjack
+                        else "Insurance wager placed"
+                    )
+                ),
+                inline=False,
+            )
+
+        if self.streak_id:
+            embed.add_field(
+                name="🔥 STREAK ROUND",
+                value=(
+                    "Your original streak pot is at risk.\n"
+                    "Additional actions use your regular Credits wallet."
+                ),
+                inline=False,
+            )
+
+        if result:
+            embed.add_field(
+                name="◆ ROUND SETTLEMENT",
+                value=result,
+                inline=False,
+            )
+
+        if not self.finished:
+            embed.set_footer(
+                text=(
+                    "ONYX CASINO  •  Make your move  •  "
+                    "Game controls belong to the current player"
+                )
+            )
+        else:
+            embed.set_footer(
+                text="ONYX CASINO  •  Round complete"
+            )
+
+        return embed
+
+    def display(self, reveal=False, result=""):
+        """Compatibility method used by the arcade manager."""
+        return self.table_embed(reveal=reveal, result=result)
 
     async def check_dealer_peek(self, interaction):
         """Check an Ace-up dealer before the player's next action."""
@@ -230,8 +398,6 @@ class BlackjackView(PlayerView):
             and not self.dealer_blackjack
         )
 
-        # A natural blackjack cannot be hit, doubled, split, or surrendered.
-        # Stand remains available so the dealer can complete the Ace-up peek.
         natural_blackjack = (
             self.is_natural(cards)
             and not hand["split"]
@@ -282,84 +448,6 @@ class BlackjackView(PlayerView):
             and hand["finished"]
             and any(not item["finished"] for item in self.hands)
         )
-
-    def display(self, reveal=False, result=""):
-        dealer_total = self.total(self.dealer) if reveal else None
-
-        embed = make_embed(
-            "🃏 ONYX BLACKJACK",
-            (
-                f"**Original wager:** {money(self.bet)}\n"
-                f"**Hands:** {len(self.hands)}/{self.MAX_HANDS}\n"
-                "━━━━━━━━━━━━━━━━━━━━"
-            ),
-        )
-
-        embed.add_field(
-            name=(
-                f"DEALER — {dealer_total}"
-                if reveal
-                else "DEALER — Hidden"
-            ),
-            value=self.format_hand(
-                self.dealer,
-                hide_second=not reveal,
-            ),
-            inline=False,
-        )
-
-        for index, hand in enumerate(self.hands):
-            value = self.total(hand["cards"])
-
-            active = (
-                " ◀ CURRENT HAND"
-                if index == self.active_hand and not self.finished
-                else ""
-            )
-
-            status = ""
-
-            if hand["finished"]:
-                status = f"\n**Result:** {hand['result']}"
-
-            if hand["split_aces"]:
-                status += "\n**Split aces:** One-card limit"
-
-            embed.add_field(
-                name=f"HAND {index + 1} — {value}{active}",
-                value=(
-                    f"{self.format_hand(hand['cards'])}\n"
-                    f"**Wager:** {money(hand['bet'])}"
-                    f"{status}"
-                ),
-                inline=False,
-            )
-
-        if self.insurance_bet:
-            embed.add_field(
-                name="INSURANCE WAGER",
-                value=money(self.insurance_bet),
-                inline=False,
-            )
-
-        if result:
-            embed.add_field(
-                name="ROUND RESULT",
-                value=result,
-                inline=False,
-            )
-
-        if not self.finished:
-            embed.set_footer(
-                text=(
-                    "Hit • Stand • Double Down • Split • "
-                    "Insurance • Surrender"
-                )
-            )
-        else:
-            embed.set_footer(text="ONYX Casino • Blackjack")
-
-        return embed
 
     async def update_message(
         self,
@@ -433,7 +521,6 @@ class BlackjackView(PlayerView):
         self.insurance_settled = True
 
         if self.insurance_bet and self.dealer_blackjack:
-            # 2:1 winnings plus return of the insurance stake.
             paid = await self.wallet_payout(
                 self.insurance_bet * 3,
                 "blackjack_insurance_payout",
@@ -677,7 +764,7 @@ class BlackjackView(PlayerView):
         await self.finish(interaction)
 
     @discord.ui.button(
-        label="Hit",
+        label="HIT",
         emoji="🃏",
         style=discord.ButtonStyle.primary,
         row=0,
@@ -706,7 +793,7 @@ class BlackjackView(PlayerView):
             await self.update_message(interaction)
 
     @discord.ui.button(
-        label="Stand",
+        label="STAND",
         emoji="✋",
         style=discord.ButtonStyle.secondary,
         row=0,
@@ -722,7 +809,7 @@ class BlackjackView(PlayerView):
         await self.advance_or_finish(interaction)
 
     @discord.ui.button(
-        label="Double Down",
+        label="DOUBLE",
         emoji="💰",
         style=discord.ButtonStyle.success,
         row=0,
@@ -764,7 +851,7 @@ class BlackjackView(PlayerView):
         await self.advance_or_finish(interaction)
 
     @discord.ui.button(
-        label="Split",
+        label="SPLIT",
         emoji="✂️",
         style=discord.ButtonStyle.success,
         row=1,
@@ -822,7 +909,7 @@ class BlackjackView(PlayerView):
         await self.advance_or_finish(interaction)
 
     @discord.ui.button(
-        label="Insurance",
+        label="INSURANCE",
         emoji="🛡️",
         style=discord.ButtonStyle.secondary,
         row=1,
@@ -871,9 +958,9 @@ class BlackjackView(PlayerView):
             await self.update_message(interaction)
 
     @discord.ui.button(
-        label="Surrender",
+        label="SURRENDER",
         emoji="🏳️",
-        style=discord.ButtonStyle.secondary,
+        style=discord.ButtonStyle.danger,
         row=1,
     )
     async def surrender(self, interaction, button):
@@ -903,7 +990,7 @@ class BlackjackView(PlayerView):
         await self.advance_or_finish(interaction)
 
     @discord.ui.button(
-        label="Next Hand",
+        label="NEXT HAND",
         emoji="➡️",
         style=discord.ButtonStyle.primary,
         row=2,
