@@ -210,7 +210,7 @@ class BlackjackView(PlayerView):
         return self.current["cards"]
 
     def table_embed(self, reveal=False, result=""):
-        """Build the compact Discord embed accompanying the table image."""
+        """Build a clean, minimal Blackjack embed."""
 
         dealer_total = (
             self.total(self.dealer)
@@ -219,87 +219,66 @@ class BlackjackView(PlayerView):
         )
 
         embed = discord.Embed(
-            title="◆ ONYX CASINO  /  BLACKJACK",
-            description=(
-                "**BLACKJACK TABLE**  •  SIX-DECK SHOE\n"
-                f"**TABLE WAGER:** `{money(self.bet)}`\n"
-                f"**HANDS:** `{len(self.hands)}/{self.MAX_HANDS}`"
-            ),
+            title="◆ ONYX BLACKJACK",
+            description=f"**WAGER:** {money(self.bet)} Credits",
             color=ONYX_TEAL,
         )
 
-        dealer_status = (
-            "DEALER • REVEALED"
-            if reveal
-            else "DEALER • HOLE CARD HIDDEN"
-        )
-
         embed.add_field(
-            name=f"♠ {dealer_status} • {dealer_total}",
-            value="The graphical table is shown below.",
+            name=f"♠ DEALER · {dealer_total}",
+            value="\u200b",
             inline=False,
         )
 
         for index, hand in enumerate(self.hands):
-            is_active = (
+            active = (
                 index == self.active_hand
                 and not self.finished
                 and not hand["finished"]
             )
 
-            marker = "🟢" if is_active else "▫️"
+            total = self.total(hand["cards"])
 
-            status = (
-                hand["result"]
-                if hand["finished"]
-                else "IN PLAY" if is_active else "WAITING"
-            )
+            if hand["finished"]:
+                status = str(hand["result"] or "COMPLETE").upper()
+            elif active:
+                status = "YOUR TURN"
+            else:
+                status = "WAITING"
 
             embed.add_field(
-                name=(
-                    f"{marker} HAND {index + 1} "
-                    f"• {self.total(hand['cards'])} "
-                    f"• {money(hand['bet'])}"
-                ),
-                value=f"**{status}**",
+                name=f"{'🟢' if active else '▫️'} HAND {index + 1} · {total}",
+                value=f"{status} · {money(hand['bet'])} Credits",
                 inline=False,
             )
 
         if self.insurance_bet:
             embed.add_field(
-                name="🛡️ INSURANCE",
+                name="INSURANCE",
                 value=money(self.insurance_bet),
-                inline=False,
+                inline=True,
             )
 
         if self.streak_id:
             embed.add_field(
-                name="🔥 STREAK ROUND",
-                value=(
-                    "Original streak pot at risk. "
-                    "Additional wagers use your regular Credits wallet."
-                ),
-                inline=False,
+                name="🔥 STREAK",
+                value="Active",
+                inline=True,
             )
 
         if result:
+            compact_result = result
+
+            if len(compact_result) > 700:
+                compact_result = compact_result[:697] + "..."
+
             embed.add_field(
-                name="◆ ROUND SETTLEMENT",
-                value=result,
+                name="ROUND RESULT",
+                value=compact_result,
                 inline=False,
             )
 
-        embed.set_footer(
-            text=(
-                "ONYX CASINO • "
-                + (
-                    "Round complete"
-                    if self.finished
-                    else "Make your move"
-                )
-            )
-        )
-
+        embed.set_footer(text="ONYX CASINO")
         return embed
 
     def table_file(self, reveal=False, result=""):
@@ -486,6 +465,7 @@ class BlackjackView(PlayerView):
                     message,
                     ephemeral=True,
                 )
+
             return False
 
         self.extra_wagers += amount
@@ -685,13 +665,14 @@ class BlackjackView(PlayerView):
                     f"{money(hand['payout'])} returned"
                 )
 
-            result_lines.extend([
-                "",
-                f"**Streak-funded return:** "
-                f"{money(settlement['streak_return'])}",
-                f"**Wallet-funded return:** "
-                f"{money(settlement['wallet_return'])}",
-            ])
+            total_returned = (
+                settlement["streak_return"]
+                + settlement["wallet_return"]
+            )
+
+            result_lines.append(
+                f"**Total returned:** {money(total_returned)}"
+            )
 
             if getattr(self, "insurance_error", False):
                 result_lines.append(
@@ -717,6 +698,7 @@ class BlackjackView(PlayerView):
                     hand["bet"]
                     for hand in self.hands
                 )
+
                 total_return = sum(
                     hand["payout"]
                     for hand in self.hands
