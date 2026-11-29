@@ -45,7 +45,18 @@ GAME_NAMES = {
 
 
 async def edit_game_message(interaction, **kwargs):
-    """Edit the original game message, even after an interaction was used."""
+    """Edit a game message and safely attach newly generated files.
+
+    discord.py interaction edit methods accept attachments=, not file=.
+    Convert a single newly generated file into the attachments list.
+    """
+
+    image_file = kwargs.pop("file", None)
+
+    if image_file is not None:
+        attachments = list(kwargs.pop("attachments", []) or [])
+        attachments.append(image_file)
+        kwargs["attachments"] = attachments
 
     if interaction.response.is_done():
         return await interaction.edit_original_response(**kwargs)
