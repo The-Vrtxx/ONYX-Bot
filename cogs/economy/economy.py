@@ -917,6 +917,10 @@ class Economy(commands.Cog):
                         result=result,
                     ),
                     view=view,
+                    file=view.table_file(
+                        reveal=True,
+                        result=result,
+                    ),
                 )
 
             natural_payout = int(amount * 2.5)
@@ -947,12 +951,14 @@ class Economy(commands.Cog):
 
                 decision_embed = await streak_view.decision_embed()
 
+                natural_result = (
+                    f"🌟 Natural Blackjack! "
+                    f"You won {money(natural_payout)}."
+                )
+
                 embed = view.display(
                     reveal=True,
-                    result=(
-                        f"🌟 **Natural Blackjack!** "
-                        f"You won **{money(natural_payout)}**."
-                    ),
+                    result=natural_result,
                 )
                 embed.description += (
                     "\n\n━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -962,6 +968,10 @@ class Economy(commands.Cog):
                 return await ctx.send(
                     embed=embed,
                     view=streak_view,
+                    file=view.table_file(
+                        reveal=True,
+                        result=natural_result,
+                    ),
                 )
 
             paid = await pay_out(
@@ -991,6 +1001,10 @@ class Economy(commands.Cog):
             return await ctx.send(
                 embed=view.display(reveal=True, result=result),
                 view=view,
+                file=view.table_file(
+                    reveal=True,
+                    result=result,
+                ),
             )
 
         # A dealer showing a ten-value card has already been checked
@@ -1012,15 +1026,20 @@ class Economy(commands.Cog):
                 0,
             )
 
+            dealer_result = (
+                f"Dealer has blackjack. You lost {money(amount)}."
+            )
+
             return await ctx.send(
                 embed=view.display(
                     reveal=True,
-                    result=(
-                        f"Dealer has blackjack. "
-                        f"You lost {money(amount)}."
-                    ),
+                    result=dealer_result,
                 ),
                 view=view,
+                file=view.table_file(
+                    reveal=True,
+                    result=dealer_result,
+                ),
             )
 
         # Includes Ace-up dealer hands, allowing insurance before
@@ -1028,6 +1047,7 @@ class Economy(commands.Cog):
         await ctx.send(
             embed=view.display(),
             view=view,
+            file=view.table_file(),
         )
 
     # ---------------------------------------------------------
