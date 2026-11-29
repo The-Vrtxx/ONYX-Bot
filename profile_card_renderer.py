@@ -618,7 +618,8 @@ def render_onyx_profile_card(
         image = image_rgba.convert("RGB")
         draw = ImageDraw.Draw(image)
 
-    # Cosmetic emblem is displayed separately from the prestige insignia.
+    # Equipped emblem sits beside the member identity,
+    # separate from the progression prestige insignia.
     cosmetic_emblem = _get_cosmetic_asset(
         "emblem",
         cosmetic_emblem_id,
@@ -628,11 +629,11 @@ def render_onyx_profile_card(
         image = _draw_small_cosmetic(
             image,
             cosmetic_emblem,
-            (1010, 48),
-            (55, 55),
+            (700, 120),
+            (68, 68),
         )
         draw = ImageDraw.Draw(image)
-
+    
     # Cosmetic badge is also separate from the progression insignia.
     cosmetic_badge = _get_cosmetic_asset(
         "badge",
