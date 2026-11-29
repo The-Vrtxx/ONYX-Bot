@@ -17,6 +17,7 @@ from system_settings_api import register_system_settings_routes
 from owner_titles_api import register_owner_title_routes
 from owner_care_packages_api import register_care_package_routes
 from owner_economy_settings_api import register_economy_settings_routes
+from owner_seasonal_api import register_seasonal_routes
 
 
 ASSET_CATEGORIES = {
@@ -1105,3 +1106,5 @@ def register_owner_routes(app, require_user, bot_owner_id):
     register_care_package_routes(app, require_owner)
     # Owner economy earning controls
     register_economy_settings_routes(app, require_user, bot_owner_id)
+    # Owner Seasonal Shop section management
+    register_seasonal_routes(app, require_owner)
