@@ -443,15 +443,22 @@ class BlackjackView(PlayerView):
             result=result,
         )
 
-        await interaction.response.edit_message(
-            embed=self.display(
+        kwargs = {
+            "embed": self.display(
                 reveal=reveal,
                 result=result,
             ),
-            view=self,
-            attachments=[],
-            file=image_file,
-        )
+            "view": self,
+            "attachments": [],
+            "file": image_file,
+        }
+
+        # Button callbacks defer immediately, so edit the original message.
+        # Keep the response fallback for any non-deferred caller.
+        if interaction.response.is_done():
+            await interaction.edit_original_response(**kwargs)
+        else:
+            await interaction.response.edit_message(**kwargs)
 
     async def wallet_wager(self, interaction, amount, source):
         amount = int(amount)
@@ -467,13 +474,21 @@ class BlackjackView(PlayerView):
         )
 
         if not result.get("ok"):
-            await interaction.response.send_message(
-                result.get(
-                    "error",
-                    "Unable to place that additional wager.",
-                ),
-                ephemeral=True,
+            message = result.get(
+                "error",
+                "Unable to place that additional wager.",
             )
+
+            if interaction.response.is_done():
+                await interaction.followup.send(
+                    message,
+                    ephemeral=True,
+                )
+            else:
+                await interaction.response.send_message(
+                    message,
+                    ephemeral=True,
+                )
             return False
 
         self.extra_wagers += amount
@@ -780,13 +795,15 @@ class BlackjackView(PlayerView):
         if self.finished or self.settling:
             return
 
+        await interaction.response.defer()
+
         if await self.check_dealer_peek(interaction):
             return
 
         hand = self.current
 
         if hand["split_aces"]:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "Split aces receive only one additional card.",
                 ephemeral=True,
             )
@@ -809,6 +826,8 @@ class BlackjackView(PlayerView):
         if self.finished or self.settling:
             return
 
+        await interaction.response.defer()
+
         if await self.check_dealer_peek(interaction):
             return
 
@@ -825,6 +844,8 @@ class BlackjackView(PlayerView):
         if self.finished or self.settling:
             return
 
+        await interaction.response.defer()
+
         if await self.check_dealer_peek(interaction):
             return
 
@@ -835,7 +856,7 @@ class BlackjackView(PlayerView):
             or hand["doubled"]
             or hand["split_aces"]
         ):
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "Double Down is only available on eligible first-two-card hands.",
                 ephemeral=True,
             )
@@ -867,6 +888,8 @@ class BlackjackView(PlayerView):
         if self.finished or self.settling:
             return
 
+        await interaction.response.defer()
+
         if await self.check_dealer_peek(interaction):
             return
 
@@ -878,7 +901,7 @@ class BlackjackView(PlayerView):
             or len(self.hands) >= self.MAX_HANDS
             or hand["split_aces"]
         ):
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "This hand cannot be split.",
                 ephemeral=True,
             )
@@ -929,6 +952,8 @@ class BlackjackView(PlayerView):
         if self.finished or self.settling:
             return
 
+        await interaction.response.defer()
+
         if (
             self.dealer[0][0] != "A"
             or self.active_hand != 0
@@ -937,7 +962,7 @@ class BlackjackView(PlayerView):
             or self.insurance_bet
             or self.dealer_checked
         ):
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "Insurance is not available at this stage of the hand.",
                 ephemeral=True,
             )
@@ -945,7 +970,7 @@ class BlackjackView(PlayerView):
         amount = int(self.bet) // 2
 
         if amount <= 0:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "Your wager is too small for insurance.",
                 ephemeral=True,
             )
@@ -981,6 +1006,8 @@ class BlackjackView(PlayerView):
         if self.finished or self.settling:
             return
 
+        await interaction.response.defer()
+
         if await self.check_dealer_peek(interaction):
             return
 
@@ -991,7 +1018,7 @@ class BlackjackView(PlayerView):
             or hand["doubled"]
             or hand["split"]
         ):
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "Surrender is only available on your original first two cards.",
                 ephemeral=True,
             )
@@ -1013,6 +1040,8 @@ class BlackjackView(PlayerView):
     async def next_hand(self, interaction, button):
         if self.finished or self.settling:
             return
+
+        await interaction.response.defer()
 
         for index, hand in enumerate(self.hands):
             if not hand["finished"]:
