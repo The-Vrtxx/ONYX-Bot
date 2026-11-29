@@ -15,6 +15,7 @@ from aiohttp import web
 from owner_leveling_api import register_leveling_routes
 from system_settings_api import register_system_settings_routes
 from owner_titles_api import register_owner_title_routes
+from owner_care_packages_api import register_care_package_routes
 
 
 ASSET_CATEGORIES = {
@@ -1099,3 +1100,5 @@ def register_owner_routes(app, require_user, bot_owner_id):
 
     # Owner title catalog importer
     register_owner_title_routes(app, require_owner)
+    # Owner care package management
+    register_care_package_routes(app, require_owner)
