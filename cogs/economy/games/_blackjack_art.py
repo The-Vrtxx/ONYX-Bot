@@ -1,21 +1,26 @@
 
-"""Generate graphical ONYX Blackjack table artwork."""
+"""Generate clean, enlarged ONYX Blackjack table artwork."""
 
 from io import BytesIO
 
+import discord
 from PIL import Image, ImageDraw, ImageFont
 
 
-WIDTH = 1100
-HEIGHT = 820
+WIDTH = 1200
+HEIGHT = 800
 
-BG_TOP = (8, 18, 32)
-BG_BOTTOM = (13, 35, 49)
+BG_TOP = (7, 16, 29)
+BG_BOTTOM = (12, 32, 46)
+
 TEAL = (0, 220, 195)
 WHITE = (242, 247, 250)
-MUTED = (157, 180, 195)
-RED = (220, 75, 90)
-CARD_BACK = (18, 43, 65)
+MUTED = (145, 169, 185)
+RED = (218, 65, 82)
+
+CARD_BACK = (14, 39, 59)
+CARD_WHITE = (250, 251, 252)
+CARD_BORDER = (211, 224, 231)
 
 
 def load_font(size, bold=False):
@@ -42,9 +47,9 @@ def load_font(size, bold=False):
 
 FONT_SMALL = load_font(21)
 FONT_MEDIUM = load_font(27, True)
-FONT_LARGE = load_font(38, True)
-FONT_CARD = load_font(34, True)
-FONT_SUIT = load_font(42)
+FONT_HEADER = load_font(38, True)
+FONT_CARD = load_font(42, True)
+FONT_SUIT = load_font(49)
 
 
 def rounded(draw, box, radius, fill, outline=None, width=1):
@@ -76,14 +81,19 @@ def draw_gradient(image):
 
 
 def draw_card(draw, x, y, card=None, hidden=False, scale=1.0):
-    width = int(112 * scale)
-    height = int(154 * scale)
+    width = int(140 * scale)
+    height = int(190 * scale)
 
     rounded(
         draw,
-        (x + 5, y + 7, x + width + 5, y + height + 7),
+        (
+            x + 5,
+            y + 7,
+            x + width + 5,
+            y + height + 7,
+        ),
         int(13 * scale),
-        (3, 9, 17),
+        (2, 7, 14),
     )
 
     if hidden:
@@ -97,18 +107,18 @@ def draw_card(draw, x, y, card=None, hidden=False, scale=1.0):
         )
 
         inner = (
-            x + int(10 * scale),
-            y + int(10 * scale),
-            x + width - int(10 * scale),
-            y + height - int(10 * scale),
+            x + int(11 * scale),
+            y + int(11 * scale),
+            x + width - int(11 * scale),
+            y + height - int(11 * scale),
         )
 
         rounded(
             draw,
             inner,
             int(8 * scale),
-            (13, 34, 54),
-            outline=(55, 104, 123),
+            (11, 31, 49),
+            outline=(48, 102, 122),
             width=2,
         )
 
@@ -117,7 +127,10 @@ def draw_card(draw, x, y, card=None, hidden=False, scale=1.0):
         text_width = box[2] - box[0]
 
         draw.text(
-            (x + (width - text_width) / 2, y + height / 2 - 15),
+            (
+                x + (width - text_width) / 2,
+                y + height / 2 - 15,
+            ),
             label,
             font=FONT_MEDIUM,
             fill=TEAL,
@@ -126,31 +139,33 @@ def draw_card(draw, x, y, card=None, hidden=False, scale=1.0):
         return width, height
 
     rank, _value, suit = card
-    color = RED if suit in ("♥", "♦") else (22, 34, 47)
+    color = RED if suit in ("♥", "♦") else (20, 34, 48)
 
     rounded(
         draw,
         (x, y, x + width, y + height),
         int(13 * scale),
-        (247, 249, 250),
-        outline=(215, 225, 230),
+        CARD_WHITE,
+        outline=CARD_BORDER,
         width=2,
     )
 
+    # Top-left rank and suit
     draw.text(
-        (x + 11 * scale, y + 7 * scale),
+        (x + 12 * scale, y + 5 * scale),
         str(rank),
         font=FONT_CARD,
         fill=color,
     )
 
     draw.text(
-        (x + 11 * scale, y + 43 * scale),
+        (x + 13 * scale, y + 53 * scale),
         suit,
         font=FONT_SUIT,
         fill=color,
     )
 
+    # Large centered suit
     suit_box = draw.textbbox((0, 0), suit, font=FONT_SUIT)
     suit_width = suit_box[2] - suit_box[0]
     suit_height = suit_box[3] - suit_box[1]
@@ -158,20 +173,21 @@ def draw_card(draw, x, y, card=None, hidden=False, scale=1.0):
     draw.text(
         (
             x + (width - suit_width) / 2,
-            y + (height - suit_height) / 2 - 3,
+            y + (height - suit_height) / 2 - 2,
         ),
         suit,
         font=FONT_SUIT,
         fill=color,
     )
 
+    # Bottom-right rank
     rank_box = draw.textbbox((0, 0), str(rank), font=FONT_CARD)
     rank_width = rank_box[2] - rank_box[0]
 
     draw.text(
         (
-            x + width - rank_width - 11 * scale,
-            y + height - 43 * scale,
+            x + width - rank_width - 12 * scale,
+            y + height - 52 * scale,
         ),
         str(rank),
         font=FONT_CARD,
@@ -181,25 +197,56 @@ def draw_card(draw, x, y, card=None, hidden=False, scale=1.0):
     return width, height
 
 
-def draw_section(draw, x, y, width, height, title, active=False):
-    border = TEAL if active else (43, 72, 91)
-    fill = (13, 31, 47) if active else (11, 26, 41)
-
+def draw_panel(draw, x, y, width, height, active=False):
     rounded(
         draw,
         (x, y, x + width, y + height),
-        18,
-        fill,
-        outline=border,
+        20,
+        (10, 25, 40),
+        outline=TEAL if active else (39, 68, 87),
         width=3 if active else 2,
     )
 
-    draw.text(
-        (x + 22, y + 15),
-        title,
-        font=FONT_MEDIUM,
-        fill=TEAL if active else WHITE,
+
+def draw_cards_row(
+    draw,
+    cards,
+    x,
+    y,
+    max_width,
+    scale,
+    hide_second=False,
+):
+    card_width = int(140 * scale)
+    gap = int(13 * scale)
+
+    max_cards = max(
+        1,
+        int((max_width + gap) // (card_width + gap)),
     )
+
+    for index, card in enumerate(cards[:max_cards]):
+        hidden = hide_second and index == 1
+
+        draw_card(
+            draw,
+            x + index * (card_width + gap),
+            y,
+            card=card,
+            hidden=hidden,
+            scale=scale,
+        )
+
+    if len(cards) > max_cards:
+        draw.text(
+            (
+                x + max_width - 45,
+                y + 10,
+            ),
+            f"+{len(cards) - max_cards}",
+            font=FONT_SMALL,
+            fill=MUTED,
+        )
 
 
 def render_blackjack_table(
@@ -211,128 +258,153 @@ def render_blackjack_table(
     result="",
     streak=False,
 ):
-    """Return a Discord File containing the current blackjack table."""
+    """Return a Discord File containing the ONYX Blackjack table."""
 
     image = Image.new("RGB", (WIDTH, HEIGHT))
     draw_gradient(image)
 
     draw = ImageDraw.Draw(image)
 
-    # Header
+    # -----------------------------------------------------
+    # HEADER
+    # -----------------------------------------------------
+
     draw.text(
-        (48, 28),
+        (42, 24),
         "ONYX",
-        font=FONT_LARGE,
+        font=FONT_HEADER,
         fill=TEAL,
     )
 
     draw.text(
-        (190, 38),
-        "CASINO  /  BLACKJACK",
+        (185, 32),
+        "BLACKJACK",
         font=FONT_MEDIUM,
         fill=WHITE,
     )
 
-    draw.text(
-        (50, 91),
-        "SIX-DECK SHOE",
+    wager_text = f"{int(wager):,} CREDITS"
+    wager_box = draw.textbbox(
+        (0, 0),
+        wager_text,
         font=FONT_SMALL,
-        fill=MUTED,
     )
+    wager_width = wager_box[2] - wager_box[0]
 
     rounded(
         draw,
-        (760, 30, 1050, 92),
+        (WIDTH - 340, 23, WIDTH - 38, 82),
         16,
-        (16, 42, 59),
-        outline=(38, 93, 111),
+        (15, 39, 55),
+        outline=(38, 94, 113),
         width=2,
     )
 
     draw.text(
-        (785, 47),
-        f"WAGER  {int(wager):,} CREDITS",
-        font=FONT_SMALL,
-        fill=TEAL,
-    )
-
-    # Dealer panel
-    draw_section(
-        draw,
-        42,
-        132,
-        1016,
-        210,
-        "DEALER",
-    )
-
-    draw.text(
-        (825, 153),
-        "REVEALED" if reveal else "HOLE CARD HIDDEN",
+        (
+            WIDTH - 320,
+            42,
+        ),
+        "BET",
         font=FONT_SMALL,
         fill=MUTED,
     )
 
-    card_x = 70
-    card_y = 188
-
-    for index, card in enumerate(dealer[:8]):
-        hidden = not reveal and index == 1
-
-        card_width, _ = draw_card(
-            draw,
-            card_x,
-            card_y,
-            card=card,
-            hidden=hidden,
-            scale=0.88,
-        )
-
-        card_x += card_width + 13
-
-    # Player section
     draw.text(
-        (48, 366),
-        "PLAYER HANDS",
+        (
+            WIDTH - 70 - wager_width,
+            42,
+        ),
+        wager_text,
+        font=FONT_SMALL,
+        fill=TEAL,
+    )
+
+    # -----------------------------------------------------
+    # DEALER
+    # -----------------------------------------------------
+
+    dealer_y = 105
+    dealer_height = 260
+
+    draw_panel(
+        draw,
+        35,
+        dealer_y,
+        WIDTH - 70,
+        dealer_height,
+    )
+
+    draw.text(
+        (62, dealer_y + 18),
+        "DEALER",
         font=FONT_MEDIUM,
         fill=WHITE,
     )
 
-    draw.text(
-        (820, 371),
-        "ACTIVE HAND  •  TEAL",
-        font=FONT_SMALL,
-        fill=TEAL,
+    dealer_status = (
+        "REVEALED"
+        if reveal
+        else "HIDDEN"
     )
+
+    status_box = draw.textbbox(
+        (0, 0),
+        dealer_status,
+        font=FONT_SMALL,
+    )
+    status_width = status_box[2] - status_box[0]
+
+    draw.text(
+        (
+            WIDTH - 65 - status_width,
+            dealer_y + 23,
+        ),
+        dealer_status,
+        font=FONT_SMALL,
+        fill=MUTED,
+    )
+
+    draw_cards_row(
+        draw,
+        dealer[:8],
+        x=65,
+        y=dealer_y + 62,
+        max_width=WIDTH - 135,
+        scale=0.91,
+        hide_second=not reveal,
+    )
+
+    # -----------------------------------------------------
+    # PLAYER HANDS
+    # -----------------------------------------------------
+
+    player_top = 390
+    bottom_margin = 55
+    available_height = HEIGHT - player_top - bottom_margin
 
     hand_count = max(1, len(hands))
     columns = 2 if hand_count > 1 else 1
     rows = (hand_count + columns - 1) // columns
 
     gap_x = 18
-    gap_y = 18
-    panel_x = 42
-    panel_y = 415
+    gap_y = 15
 
+    panel_x = 35
     panel_width = (
-        1016 - gap_x * (columns - 1)
+        WIDTH - 70 - gap_x * (columns - 1)
     ) // columns
 
-    available_height = (
-        HEIGHT - panel_y - 62 - gap_y * (rows - 1)
-    )
-
-    panel_height = min(
-        175,
-        available_height // rows,
-    )
+    panel_height = (
+        available_height - gap_y * (rows - 1)
+    ) // rows
 
     for index, hand in enumerate(hands):
         column = index % columns
         row = index // columns
 
         x = panel_x + column * (panel_width + gap_x)
-        y = panel_y + row * (panel_height + gap_y)
+        y = player_top + row * (panel_height + gap_y)
 
         active = (
             index == active_hand
@@ -340,154 +412,146 @@ def render_blackjack_table(
             and not result
         )
 
-        title = (
-            f"HAND {index + 1}  •  "
-            f"{int(hand.get('bet', 0)):,} CREDITS"
-        )
-
-        draw_section(
+        draw_panel(
             draw,
             x,
             y,
             panel_width,
             panel_height,
-            title,
             active=active,
         )
 
-        # Reserve a dedicated card area beneath the hand title.
-        cards = hand.get("cards", [])
-        card_x = x + 22
-        card_y = y + 57
+        # Minimal hand label
+        label = (
+            "PLAYER"
+            if hand_count == 1
+            else f"HAND {index + 1}"
+        )
 
-        scale = 0.53 if columns == 2 else 0.62
-        card_gap = 9
+        draw.text(
+            (x + 20, y + 13),
+            label,
+            font=FONT_MEDIUM,
+            fill=TEAL if active else WHITE,
+        )
 
-        for card in cards[:8]:
-            card_width, _ = draw_card(
-                draw,
-                card_x,
-                card_y,
-                card=card,
-                scale=scale,
-            )
-            card_x += card_width + card_gap
+        # Total, aligned to the upper-right
+        total_text = str(hand.get("total", 0))
 
-        # Keep the hand total on the right, clear of the cards.
-        hand_total = hand.get("total", 0)
-
-        total_text = f"TOTAL  {hand_total}"
         total_box = draw.textbbox(
             (0, 0),
             total_text,
-            font=FONT_SMALL,
+            font=FONT_HEADER,
         )
         total_width = total_box[2] - total_box[0]
 
         draw.text(
             (
                 x + panel_width - total_width - 22,
-                y + 64,
+                y + 8,
             ),
             total_text,
-            font=FONT_SMALL,
+            font=FONT_HEADER,
             fill=TEAL if active else WHITE,
         )
 
-        # Status is placed below the card area, not over the cards.
+        # Larger cards, with space reserved for the total
+        cards = hand.get("cards", [])
+
+        card_area_width = panel_width - 45
+
+        scale = (
+            0.82
+            if columns == 2
+            else 0.94
+        )
+
+        if len(cards) >= 5:
+            scale *= 0.88
+
+        draw_cards_row(
+            draw,
+            cards,
+            x + 20,
+            y + 60,
+            max_width=card_area_width,
+            scale=scale,
+        )
+
+        # Small result indicator only
         status = hand.get("result")
 
         if status:
             status_text = str(status).upper()
-        elif active:
-            status_text = "YOUR MOVE"
-        elif hand.get("finished"):
-            status_text = "HAND COMPLETE"
-        else:
-            status_text = "WAITING"
-
-        status_color = (
-            TEAL
-            if active or status in (
-                "Win",
-                "Natural Blackjack",
-                "Push",
+            status_color = (
+                TEAL
+                if status in (
+                    "Win",
+                    "Natural Blackjack",
+                    "Push",
+                )
+                else MUTED
             )
-            else MUTED
-        )
+        elif active:
+            status_text = "YOUR TURN"
+            status_color = TEAL
+        elif hand.get("finished"):
+            status_text = "COMPLETE"
+            status_color = MUTED
+        else:
+            status_text = ""
 
-        draw.text(
-            (
-                x + 22,
-                y + panel_height - 34,
-            ),
-            status_text,
-            font=FONT_SMALL,
-            fill=status_color,
-        )
+            status_color = MUTED
 
-    # Footer
-    footer_y = HEIGHT - 32
+        if status_text:
+            draw.text(
+                (
+                    x + 22,
+                    y + panel_height - 32,
+                ),
+                status_text,
+                font=FONT_SMALL,
+                fill=status_color,
+            )
+
+    # -----------------------------------------------------
+    # SMALL FOOTER
+    # -----------------------------------------------------
 
     if streak:
-        footer_text = (
-            "STREAK ROUND  •  ORIGINAL STREAK POT AT RISK"
-        )
+        footer = "STREAK ROUND"
         footer_color = TEAL
     else:
-        footer_text = "ONYX CASINO  •  PLAY RESPONSIBLY"
+        footer = "ONYX CASINO"
         footer_color = MUTED
 
+    footer_box = draw.textbbox(
+        (0, 0),
+        footer,
+        font=FONT_SMALL,
+    )
+    footer_width = footer_box[2] - footer_box[0]
+
     draw.text(
-        (48, footer_y - 2),
-        footer_text,
+        (
+            (WIDTH - footer_width) / 2,
+            HEIGHT - 30,
+        ),
+        footer,
         font=FONT_SMALL,
         fill=footer_color,
     )
 
-    if result:
-        overlay = Image.new(
-            "RGBA",
-            (WIDTH, HEIGHT),
-            (0, 0, 0, 0),
-        )
-        overlay_draw = ImageDraw.Draw(overlay)
+    # -----------------------------------------------------
+    # RESULT: NO LARGE OVERLAY
+    # -----------------------------------------------------
 
-        rounded(
-            overlay_draw,
-            (170, 285, 930, 475),
-            22,
-            (5, 18, 30, 238),
-            outline=TEAL,
-            width=4,
-        )
-
-        overlay_draw.text(
-            (205, 310),
-            "ROUND COMPLETE",
-            font=FONT_LARGE,
-            fill=TEAL,
-        )
-
-        short_result = str(result).replace("\n", "  •  ")
-
-        overlay_draw.text(
-            (205, 380),
-            short_result[:72],
-            font=FONT_SMALL,
-            fill=WHITE,
-        )
-
-        image = Image.alpha_composite(
-            image.convert("RGBA"),
-            overlay,
-        ).convert("RGB")
+    # Results stay in the hand panel rather than covering
+    # the cards with a large text box.
 
     output = BytesIO()
     image.save(output, format="PNG", optimize=True)
     output.seek(0)
-
-    import discord
 
     return discord.File(
         output,
