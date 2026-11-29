@@ -423,7 +423,17 @@ async def ensure_tables(pool):
                 sort_order
             )
 
-
+    # SEASONAL SHOP SECTIONS
+    await pool.execute("""
+        CREATE TABLE IF NOT EXISTS onyx_seasonal_sections (
+            section_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
 # PROFILE DATA
 async def get_profile_data(pool, user_id):
     async with pool.acquire() as conn:
