@@ -1103,3 +1103,5 @@ def register_owner_routes(app, require_user, bot_owner_id):
     register_owner_title_routes(app, require_owner)
     # Owner care package management
     register_care_package_routes(app, require_owner)
+    # Owner economy earning controls
+    register_economy_settings_routes(app, require_user, bot_owner_id)
