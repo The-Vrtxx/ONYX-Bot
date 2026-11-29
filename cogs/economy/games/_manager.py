@@ -2,7 +2,7 @@
 """ONYX arcade manager.
 
 Connects game results, Credits payouts, persistent statistics,
-background achievements, and cross-game streaks.
+background achievements, graphical Blackjack artwork, and streaks.
 """
 
 import uuid
@@ -54,11 +54,9 @@ async def edit_game_message(interaction, **kwargs):
 
 
 def game_result_embed(game_view, game, result_text):
-    """Keep blackjack cards visible in every final result message."""
+    """Build the final result embed."""
 
-    if game == "blackjack" and callable(
-        getattr(game_view, "display", None)
-    ):
+    if game == "blackjack":
         return game_view.display(
             reveal=True,
             result=result_text,
@@ -68,6 +66,39 @@ def game_result_embed(game_view, game, result_text):
         GAME_NAMES.get(game, "ONYX ARCADE"),
         result_text,
     )
+
+
+def game_result_file(game_view, game, result_text):
+    """Attach the generated Blackjack table to the result message."""
+
+    if game != "blackjack":
+        return {}
+
+    return {
+        "file": game_view.table_file(
+            reveal=True,
+            result=result_text,
+        ),
+        "attachments": [],
+    }
+
+
+def blackjack_display_files(game_view, reveal=False, result=""):
+    """Build attachment arguments for a Blackjack message."""
+
+    if game_view is None:
+        return {}
+
+    if getattr(game_view, "game", None) != "blackjack":
+        return {}
+
+    return {
+        "file": game_view.table_file(
+            reveal=reveal,
+            result=result,
+        ),
+        "attachments": [],
+    }
 
 
 class ArcadeManager:
@@ -141,8 +172,8 @@ class ArcadeManager:
             else None
         )
 
-        # A streak Blackjack round can contain wallet-funded split or
-        # double-down hands. Pay those returns separately from the pot.
+        # Pay wallet-funded split and double-down returns separately
+        # from the original streak pot.
         if streak_id and blackjack_settlement:
             wallet_return = int(
                 blackjack_settlement.get("wallet_return", 0)
@@ -204,6 +235,9 @@ class ArcadeManager:
                     embed=game_result_embed(
                         game_view, game, result_text
                     ),
+                    **game_result_file(
+                        game_view, game, result_text
+                    ),
                     view=None,
                 )
 
@@ -234,11 +268,14 @@ class ArcadeManager:
                 embed=game_result_embed(
                     game_view, game, result_text
                 ),
+                **game_result_file(
+                    game_view, game, result_text
+                ),
                 view=None,
             )
 
         # A regular Blackjack round can be a net loss while one split
-        # hand still returns Credits. Pay those winning hand returns.
+        # hand still returns Credits.
         if outcome == "loss" and not streak_id and blackjack_settlement:
             partial_return = int(payout)
 
@@ -287,6 +324,9 @@ class ArcadeManager:
                 embed=game_result_embed(
                     game_view, game, result_text
                 ),
+                **game_result_file(
+                    game_view, game, result_text
+                ),
                 view=None,
             )
 
@@ -329,6 +369,9 @@ class ArcadeManager:
                 return await edit_game_message(
                     interaction,
                     embed=game_result_embed(
+                        game_view, game, result_text
+                    ),
+                    **game_result_file(
                         game_view, game, result_text
                     ),
                     view=None,
@@ -391,6 +434,9 @@ class ArcadeManager:
                 embed=game_result_embed(
                     game_view, game, result_text
                 ),
+                **game_result_file(
+                    game_view, game, result_text
+                ),
                 view=None,
             )
 
@@ -425,7 +471,6 @@ class ArcadeManager:
 
         decision_embed = await view.decision_embed()
 
-        # Preserve revealed blackjack cards when displaying streak options.
         if (
             game_view is not None
             and getattr(game_view, "game", None) == "blackjack"
@@ -435,6 +480,7 @@ class ArcadeManager:
                 reveal=True,
                 result=prefix or "Blackjack round complete.",
             )
+
             embed.add_field(
                 name="🔥 STREAK OPTIONS",
                 value=(
@@ -457,6 +503,11 @@ class ArcadeManager:
             interaction,
             embed=embed,
             view=view,
+            **blackjack_display_files(
+                game_view,
+                reveal=True,
+                result=prefix or "Blackjack round complete.",
+            ),
         )
 
     async def launch_streak_game(self, interaction, game):
@@ -513,11 +564,8 @@ class ArcadeManager:
                 )
 
                 player_total = view.total(player)
-                dealer_total = view.total(dealer)
                 dealer_showing_ace = dealer[0][0] == "A"
 
-                # A natural player hand against an Ace-up dealer must
-                # remain active so Insurance can be offered before peek.
                 player_natural_ready = (
                     player_total == 21
                     and (
@@ -552,9 +600,6 @@ class ArcadeManager:
                     )
                     return
 
-                # Only settle a dealer natural immediately when its peek
-                # has actually been completed. Ace-up remains eligible
-                # for the insurance decision first.
                 if view.dealer_checked and view.dealer_blackjack:
                     view.finished = True
                     view.disable_controls()
@@ -572,6 +617,8 @@ class ArcadeManager:
                     interaction,
                     embed=view.display(),
                     view=view,
+                    file=view.table_file(),
+                    attachments=[],
                 )
 
             if game == "slots":
