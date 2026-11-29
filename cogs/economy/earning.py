@@ -1,7 +1,5 @@
+"""ONYX earning activities, member drops, and scheduled care packages."""
 
-"""ONYX earning activities, member drops, and hourly care packages."""
-
-import asyncio
 import random
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -18,20 +16,12 @@ from currency_system import (
     spend_credits,
     update_discord_user_profile,
 )
-
 from cogs.economy._common import make_embed, money
 
 
-# ---------------------------------------------------------
-# CONFIGURATION
-# ---------------------------------------------------------
-
 ACTIVITIES = {
     "fish": {
-        "minimum": 20,
-        "maximum": 100,
-        "cooldown": 300,
-        "emoji": "🎣",
+        "minimum": 20, "maximum": 100, "cooldown": 300, "emoji": "🎣",
         "success": [
             "You caught a decent fish!",
             "A nice catch! Not a bad day on the water.",
@@ -39,10 +29,7 @@ ACTIVITIES = {
         ],
     },
     "hunt": {
-        "minimum": 40,
-        "maximum": 180,
-        "cooldown": 600,
-        "emoji": "🏹",
+        "minimum": 40, "maximum": 180, "cooldown": 600, "emoji": "🏹",
         "success": [
             "Your hunting trip was successful!",
             "You tracked down something valuable.",
@@ -50,10 +37,7 @@ ACTIVITIES = {
         ],
     },
     "search": {
-        "minimum": 10,
-        "maximum": 90,
-        "cooldown": 180,
-        "emoji": "🔎",
+        "minimum": 10, "maximum": 90, "cooldown": 180, "emoji": "🔎",
         "success": [
             "You found something valuable!",
             "You discovered some forgotten Credits.",
@@ -68,36 +52,77 @@ CRIME_REWARD_MAX = 300
 CRIME_FAILURE_CHANCE = 0.40
 CRIME_FINE_MIN = 20
 CRIME_FINE_MAX = 100
-
 DROP_SECONDS = 60
 CARE_PACKAGE_SECONDS = 60
-CARE_PACKAGE_INTERVAL_MINUTES = 60
-
 CARE_PACKAGE_DEFAULT_MIN = 100
 CARE_PACKAGE_DEFAULT_MAX = 500
 
-COLOR = discord.Color.from_rgb(25, 190, 190)
+
+# ---------------------------------------------------------------------------
+# SCHEDULE HELPERS
+# ---------------------------------------------------------------------------
+
+def calculate_next_care_drop(schedule_mode, interval_minutes, daily_times, timezone_name):
+    """Return the next scheduled instant as an aware UTC datetime."""
+    now_utc = datetime.now(timezone.utc)
+
+    if schedule_mode == "interval":
+        return now_utc + timedelta(minutes=int(interval_minutes))
+
+    if schedule_mode != "daily":
+        raise ValueError("Unknown care-package schedule mode")
+
+    zone = ZoneInfo(timezone_name)
+    local_now = now_utc.astimezone(zone)
+    candidates = []
+
+    for day_offset in range(3):
+        day = local_now.date() + timedelta(days=day_offset)
+        for value in daily_times or []:
+            hour, minute = map(int, value.split(":"))
+            candidate = datetime(
+                day.year, day.month, day.day, hour, minute, tzinfo=zone
+            )
+            if candidate > local_now:
+                candidates.append(candidate)
+
+    if not candidates:
+        return now_utc + timedelta(days=1)
+    return min(candidates).astimezone(timezone.utc)
 
 
-# ---------------------------------------------------------
+# ---------------------------------------------------------------------------
 # DATABASE
-# ---------------------------------------------------------
+# ---------------------------------------------------------------------------
 
 async def ensure_earning_tables(pool):
     await ensure_currency_tables(pool)
 
     async with pool.acquire() as conn:
+        # Keep this schema compatible with cogs/economy/economy.py.
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS onyx_economy_settings (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
-                enabled BOOLEAN NOT NULL DEFAULT TRUE
+                daily_reward BIGINT NOT NULL DEFAULT 500,
+                weekly_reward BIGINT NOT NULL DEFAULT 2500,
+                work_min BIGINT NOT NULL DEFAULT 100,
+                work_max BIGINT NOT NULL DEFAULT 300,
+                beg_min BIGINT NOT NULL DEFAULT 10,
+                beg_max BIGINT NOT NULL DEFAULT 100,
+                daily_cooldown INTEGER NOT NULL DEFAULT 86400,
+                weekly_cooldown INTEGER NOT NULL DEFAULT 604800,
+                work_cooldown INTEGER NOT NULL DEFAULT 3600,
+                beg_cooldown INTEGER NOT NULL DEFAULT 1800,
+                min_bet BIGINT NOT NULL DEFAULT 10,
+                max_bet BIGINT NOT NULL DEFAULT 100000,
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                updated_by BIGINT,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
-
         await conn.execute("""
-            INSERT INTO onyx_economy_settings (id, enabled)
-            VALUES (1, TRUE)
-            ON CONFLICT (id) DO NOTHING
+            INSERT INTO onyx_economy_settings (id)
+            VALUES (1) ON CONFLICT (id) DO NOTHING
         """)
 
         await conn.execute("""
@@ -134,11 +159,9 @@ async def ensure_earning_tables(pool):
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
-
         await conn.execute("""
             INSERT INTO onyx_economy_care_settings (id)
-            VALUES (1)
-            ON CONFLICT (id) DO NOTHING
+            VALUES (1) ON CONFLICT (id) DO NOTHING
         """)
 
         await conn.execute("""
@@ -151,6 +174,23 @@ async def ensure_earning_tables(pool):
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (guild_id, channel_id)
             )
+        """)
+        # Non-destructive migration for existing destination records.
+        await conn.execute("""
+            ALTER TABLE onyx_economy_care_channels
+            ADD COLUMN IF NOT EXISTS schedule_mode TEXT NOT NULL DEFAULT 'interval'
+        """)
+        await conn.execute("""
+            ALTER TABLE onyx_economy_care_channels
+            ADD COLUMN IF NOT EXISTS interval_minutes INTEGER NOT NULL DEFAULT 60
+        """)
+        await conn.execute("""
+            ALTER TABLE onyx_economy_care_channels
+            ADD COLUMN IF NOT EXISTS daily_times TEXT[] NOT NULL DEFAULT ARRAY['12:00']
+        """)
+        await conn.execute("""
+            ALTER TABLE onyx_economy_care_channels
+            ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT 'America/New_York'
         """)
 
         await conn.execute("""
@@ -170,12 +210,9 @@ async def ensure_earning_tables(pool):
 
 async def economy_enabled(bot):
     async with bot.db.pool.acquire() as conn:
-        row = await conn.fetchrow("""
-            SELECT enabled
-            FROM onyx_economy_settings
-            WHERE id = 1
-        """)
-
+        row = await conn.fetchrow(
+            "SELECT enabled FROM onyx_economy_settings WHERE id = 1"
+        )
     return bool(row and row["enabled"])
 
 
@@ -185,84 +222,60 @@ async def claim_cooldown(bot, user_id, action, seconds):
             row = await conn.fetchrow("""
                 INSERT INTO onyx_economy_earning_cooldowns (
                     user_id, action, next_claim_at
-                )
-                VALUES (
-                    $1, $2,
-                    CURRENT_TIMESTAMP + ($3 * INTERVAL '1 second')
+                ) VALUES (
+                    $1, $2, CURRENT_TIMESTAMP + ($3 * INTERVAL '1 second')
                 )
                 ON CONFLICT (user_id, action) DO UPDATE
-                SET next_claim_at =
-                    CURRENT_TIMESTAMP + ($3 * INTERVAL '1 second')
-                WHERE onyx_economy_earning_cooldowns.next_claim_at
-                    <= CURRENT_TIMESTAMP
+                SET next_claim_at = CURRENT_TIMESTAMP + ($3 * INTERVAL '1 second')
+                WHERE onyx_economy_earning_cooldowns.next_claim_at <= CURRENT_TIMESTAMP
                 RETURNING next_claim_at
             """, user_id, action, seconds)
-
             if row:
                 return True, None
-
             next_at = await conn.fetchval("""
-                SELECT next_claim_at
-                FROM onyx_economy_earning_cooldowns
+                SELECT next_claim_at FROM onyx_economy_earning_cooldowns
                 WHERE user_id = $1 AND action = $2
             """, user_id, action)
-
             return False, next_at
 
 
 def cooldown_text(next_at):
     if not next_at:
         return "Please try again shortly."
-
-    remaining = max(
-        1,
-        int((next_at - datetime.now(timezone.utc)).total_seconds())
-    )
-
+    remaining = max(1, int((next_at - datetime.now(timezone.utc)).total_seconds()))
     minutes, seconds = divmod(remaining, 60)
-
-    if minutes:
-        return f"Try again in **{minutes}m {seconds}s**."
-
-    return f"Try again in **{seconds}s**."
+    return f"Try again in **{minutes}m {seconds}s**." if minutes else f"Try again in **{seconds}s**."
 
 
-# ---------------------------------------------------------
+# ---------------------------------------------------------------------------
 # CLAIM BUTTON
-# ---------------------------------------------------------
+# ---------------------------------------------------------------------------
 
 class RewardClaimView(discord.ui.View):
     """Persistent claim button for member drops and care packages."""
 
     def __init__(self, cog, reward_type, reward_id):
         super().__init__(timeout=None)
-
         self.cog = cog
         self.reward_type = reward_type
         self.reward_id = str(reward_id)
-
         button = discord.ui.Button(
-            label="Claim Credits",
-            emoji="🎁",
+            label="Claim Credits", emoji="🎁",
             style=discord.ButtonStyle.success,
             custom_id=f"onyx:{reward_type}:{reward_id}",
         )
-
         button.callback = self.claim
         self.add_item(button)
 
     async def claim(self, interaction: discord.Interaction):
         await self.cog.claim_reward_button(
-            interaction,
-            self.reward_type,
-            self.reward_id,
-            self,
+            interaction, self.reward_type, self.reward_id, self
         )
 
 
-# ---------------------------------------------------------
+# ---------------------------------------------------------------------------
 # MAIN COG
-# ---------------------------------------------------------
+# ---------------------------------------------------------------------------
 
 class Earning(commands.Cog):
     """Extra ONYX Credits earning activities and reward drops."""
@@ -275,7 +288,6 @@ class Earning(commands.Cog):
     async def cog_load(self):
         if self.bot.db.backend != "postgres":
             return
-
         await ensure_earning_tables(self.bot.db.pool)
         await self.restore_views()
 
@@ -285,115 +297,71 @@ class Earning(commands.Cog):
 
     async def available(self, ctx):
         if self.bot.db.backend != "postgres":
-            await ctx.send(
-                "ONYX Credits require the PostgreSQL database."
-            )
+            await ctx.send("ONYX Credits require the PostgreSQL database.")
             return False
-
         if not await economy_enabled(self.bot):
             await ctx.send("The ONYX economy is currently disabled.")
             return False
-
         return True
 
     async def restore_views(self):
-        """Restore claim buttons for rewards that are still active."""
-
         async with self.bot.db.pool.acquire() as conn:
             drops = await conn.fetch("""
-                SELECT drop_id, message_id
-                FROM onyx_economy_drops
-                WHERE status = 'pending'
-                  AND expires_at > CURRENT_TIMESTAMP
+                SELECT drop_id, message_id FROM onyx_economy_drops
+                WHERE status = 'pending' AND expires_at > CURRENT_TIMESTAMP
                   AND message_id IS NOT NULL
             """)
-
             packages = await conn.fetch("""
-                SELECT package_id, message_id
-                FROM onyx_economy_care_packages
-                WHERE status = 'pending'
-                  AND expires_at > CURRENT_TIMESTAMP
+                SELECT package_id, message_id FROM onyx_economy_care_packages
+                WHERE status = 'pending' AND expires_at > CURRENT_TIMESTAMP
                   AND message_id IS NOT NULL
             """)
-
         for row in drops:
-            view = RewardClaimView(self, "drop", row["drop_id"])
             self.bot.add_view(
-                view,
+                RewardClaimView(self, "drop", row["drop_id"]),
                 message_id=int(row["message_id"]),
             )
-
         for row in packages:
-            view = RewardClaimView(
-                self,
-                "care",
-                row["package_id"],
-            )
             self.bot.add_view(
-                view,
+                RewardClaimView(self, "care", row["package_id"]),
                 message_id=int(row["message_id"]),
             )
 
-    # -----------------------------------------------------
+    # ------------------------------------------------------------------
     # RANDOM EARNING ACTIVITIES
-    # -----------------------------------------------------
+    # ------------------------------------------------------------------
 
     async def run_activity(self, ctx, action):
         if not await self.available(ctx):
             return
-
         config = ACTIVITIES[action]
-
         allowed, next_at = await claim_cooldown(
-            self.bot,
-            ctx.author.id,
-            action,
-            config["cooldown"],
+            self.bot, ctx.author.id, action, config["cooldown"]
         )
-
         if not allowed:
-            return await ctx.send(
-                f"⏳ {cooldown_text(next_at)}"
-            )
+            return await ctx.send(f"⏳ {cooldown_text(next_at)}")
 
-        amount = random.randint(
-            config["minimum"],
-            config["maximum"],
-        )
-
+        amount = random.randint(config["minimum"], config["maximum"])
         description = random.choice(config["success"])
-
         async with self.bot.db.pool.acquire() as conn:
             async with conn.transaction():
                 await update_discord_user_profile(
-                    conn,
-                    ctx.author.id,
+                    conn, ctx.author.id,
                     display_name=ctx.author.display_name,
                     username=ctx.author.name,
                 )
-
                 result = await grant_credits(
-                    conn,
-                    ctx.author.id,
-                    amount,
+                    conn, ctx.author.id, amount,
                     source=f"earning_{action}",
                     description=f"ONYX {action} activity",
                     reference_id=uuid.uuid4().hex,
                 )
-
         if not result.get("ok"):
-            return await ctx.send(
-                "Something went wrong while awarding your Credits."
-            )
-
-        embed = make_embed(
+            return await ctx.send("Something went wrong while awarding your Credits.")
+        await ctx.send(embed=make_embed(
             f"{config['emoji']} {action.upper()}",
-            f"{description}\n\n"
-            f"**You earned:** {money(amount)}\n"
-            f"**New balance:** {money(result['credits'])}",
-        )
-
-        await ctx.send(embed=embed)
+            f"{description}\n\n**You earned:** {money(amount)}\n**New balance:** {money(result['credits'])}",
+        ))
 
     @commands.command(name="fish")
     async def fish(self, ctx):
@@ -410,160 +378,93 @@ class Earning(commands.Cog):
         """Search for hidden ONYX Credits."""
         await self.run_activity(ctx, "search")
 
-    # -----------------------------------------------------
+    # ------------------------------------------------------------------
     # CRIME
-    # -----------------------------------------------------
+    # ------------------------------------------------------------------
 
     @commands.command(name="crime")
     async def crime(self, ctx):
         """Attempt a risky crime for a larger Credits reward."""
-
         if not await self.available(ctx):
             return
-
         allowed, next_at = await claim_cooldown(
-            self.bot,
-            ctx.author.id,
-            "crime",
-            CRIME_COOLDOWN,
+            self.bot, ctx.author.id, "crime", CRIME_COOLDOWN
         )
-
         if not allowed:
-            return await ctx.send(
-                f"🚨 {cooldown_text(next_at)}"
-            )
+            return await ctx.send(f"🚨 {cooldown_text(next_at)}")
 
-        failed = random.random() < CRIME_FAILURE_CHANCE
-
-        if failed:
-            fine = random.randint(
-                CRIME_FINE_MIN,
-                CRIME_FINE_MAX,
-            )
-
+        if random.random() < CRIME_FAILURE_CHANCE:
+            fine = random.randint(CRIME_FINE_MIN, CRIME_FINE_MAX)
             async with self.bot.db.pool.acquire() as conn:
                 async with conn.transaction():
-                    wallet = await get_credit_balance(
-                        conn,
-                        ctx.author.id,
-                    )
-
+                    wallet = await get_credit_balance(conn, ctx.author.id)
                     fine = min(fine, wallet["credits"])
-
                     if fine:
                         await spend_credits(
-                            conn,
-                            ctx.author.id,
-                            fine,
-                            "earning_crime_fine",
-                            "Failed ONYX crime attempt",
+                            conn, ctx.author.id, fine,
+                            "earning_crime_fine", "Failed ONYX crime attempt",
                         )
+                    balance = await get_credit_balance(conn, ctx.author.id)
+            return await ctx.send(embed=make_embed(
+                "🚔 BUSTED!",
+                "Your crime attempt failed and you were caught.\n\n"
+                f"**Fine:** {money(fine)}\n**Remaining balance:** {money(balance['credits'])}",
+                color=discord.Color.red(),
+            ))
 
-                    balance = await get_credit_balance(
-                        conn,
-                        ctx.author.id,
-                    )
-
-            return await ctx.send(
-                embed=make_embed(
-                    "🚔 BUSTED!",
-                    "Your crime attempt failed and you were caught.\n\n"
-                    f"**Fine:** {money(fine)}\n"
-                    f"**Remaining balance:** {money(balance['credits'])}",
-                    color=discord.Color.red(),
-                )
-            )
-
-        amount = random.randint(
-            CRIME_REWARD_MIN,
-            CRIME_REWARD_MAX,
-        )
-
+        amount = random.randint(CRIME_REWARD_MIN, CRIME_REWARD_MAX)
         async with self.bot.db.pool.acquire() as conn:
             async with conn.transaction():
                 await update_discord_user_profile(
-                    conn,
-                    ctx.author.id,
+                    conn, ctx.author.id,
                     display_name=ctx.author.display_name,
                     username=ctx.author.name,
                 )
-
                 result = await grant_credits(
-                    conn,
-                    ctx.author.id,
-                    amount,
+                    conn, ctx.author.id, amount,
                     source="earning_crime",
                     description="Successful ONYX crime activity",
                     reference_id=uuid.uuid4().hex,
                 )
-
         if not result.get("ok"):
-            return await ctx.send(
-                "Your reward could not be processed."
-            )
+            return await ctx.send("Your reward could not be processed.")
+        await ctx.send(embed=make_embed(
+            "💰 CRIME SUCCESSFUL",
+            "You pulled off the job and escaped!\n\n"
+            f"**You earned:** {money(amount)}\n**New balance:** {money(result['credits'])}",
+        ))
 
-        await ctx.send(
-            embed=make_embed(
-                "💰 CRIME SUCCESSFUL",
-                "You pulled off the job and escaped!\n\n"
-                f"**You earned:** {money(amount)}\n"
-                f"**New balance:** {money(result['credits'])}",
-            )
-        )
-
-    # -----------------------------------------------------
+    # ------------------------------------------------------------------
     # MEMBER-FUNDED DROPS
-    # -----------------------------------------------------
+    # ------------------------------------------------------------------
 
     @commands.command(name="drop")
     async def drop(self, ctx, amount: int):
-        """Create a member-funded Credits drop.
-
-        Usage: ,drop <amount>
-        """
-
+        """Create a member-funded Credits drop. Usage: ,drop <amount>"""
         if not await self.available(ctx):
             return
-
         if amount <= 0 or amount > MAX_CREDITS:
-            return await ctx.send(
-                "Enter a valid positive Credits amount."
-            )
+            return await ctx.send("Enter a valid positive Credits amount.")
 
         drop_id = uuid.uuid4().hex
-
         async with self.bot.db.pool.acquire() as conn:
             async with conn.transaction():
                 result = await spend_credits(
-                    conn,
-                    ctx.author.id,
-                    amount,
-                    "member_drop",
+                    conn, ctx.author.id, amount, "member_drop",
                     f"Created ONYX Credits drop {drop_id}",
                 )
-
                 if not result.get("ok"):
                     return await ctx.send(
                         f"You need {money(amount)} to create this drop. "
                         f"Your balance is {money(result['credits'])}."
                     )
-
                 await conn.execute("""
                     INSERT INTO onyx_economy_drops (
-                        drop_id, creator_id, amount,
-                        channel_id, guild_id, expires_at
-                    )
-                    VALUES (
-                        $1, $2, $3, $4, $5,
-                        CURRENT_TIMESTAMP + INTERVAL '60 seconds'
-                    )
-                """,
-                    drop_id,
-                    ctx.author.id,
-                    amount,
-                    ctx.channel.id,
-                    ctx.guild.id if ctx.guild else None,
-                )
+                        drop_id, creator_id, amount, channel_id, guild_id, expires_at
+                    ) VALUES ($1, $2, $3, $4, $5,
+                        CURRENT_TIMESTAMP + INTERVAL '60 seconds')
+                """, drop_id, ctx.author.id, amount, ctx.channel.id,
+                    ctx.guild.id if ctx.guild else None)
 
         embed = make_embed(
             "🎁 ONYX CREDITS DROP",
@@ -572,219 +473,166 @@ class Earning(commands.Cog):
             "**Time limit:** 60 seconds\n"
             "The person who created the drop cannot claim it.",
         )
-
         view = RewardClaimView(self, "drop", drop_id)
-
         try:
             message = await ctx.send(embed=embed, view=view)
-
             async with self.bot.db.pool.acquire() as conn:
-                await conn.execute("""
-                    UPDATE onyx_economy_drops
-                    SET message_id = $1
-                    WHERE drop_id = $2
-                """, message.id, drop_id)
-
+                await conn.execute(
+                    "UPDATE onyx_economy_drops SET message_id = $1 WHERE drop_id = $2",
+                    message.id, drop_id,
+                )
             self.bot.add_view(view, message_id=message.id)
-
         except Exception:
             await self.refund_drop(drop_id)
             raise
 
     async def refund_drop(self, drop_id):
         """Refund an unclaimed member drop exactly once."""
-
         async with self.bot.db.pool.acquire() as conn:
             async with conn.transaction():
                 row = await conn.fetchrow("""
-                    UPDATE onyx_economy_drops
-                    SET status = 'refunded'
-                    WHERE drop_id = $1
-                      AND status = 'pending'
+                    UPDATE onyx_economy_drops SET status = 'refunded'
+                    WHERE drop_id = $1 AND status = 'pending'
                     RETURNING creator_id, amount
                 """, str(drop_id))
-
                 if not row:
                     return False
-
                 await grant_credits(
-                    conn,
-                    int(row["creator_id"]),
-                    int(row["amount"]),
+                    conn, int(row["creator_id"]), int(row["amount"]),
                     source="member_drop_refund",
                     description="Refund for unclaimed ONYX drop",
                     reference_id=str(drop_id),
                 )
-
         return True
 
-    # -----------------------------------------------------
+    # ------------------------------------------------------------------
     # CLAIM HANDLER
-    # -----------------------------------------------------
+    # ------------------------------------------------------------------
 
-    async def claim_reward_button(
-        self,
-        interaction,
-        reward_type,
-        reward_id,
-        view,
-    ):
+    async def claim_reward_button(self, interaction, reward_type, reward_id, view):
         if self.bot.db.backend != "postgres":
             return await interaction.response.send_message(
-                "The ONYX economy is unavailable.",
-                ephemeral=True,
+                "The ONYX economy is unavailable.", ephemeral=True
             )
-
         if not await economy_enabled(self.bot):
             return await interaction.response.send_message(
-                "The ONYX economy is currently disabled.",
-                ephemeral=True,
+                "The ONYX economy is currently disabled.", ephemeral=True
             )
 
+        row = None
+        updated = None
+        result = None
         async with self.bot.db.pool.acquire() as conn:
             async with conn.transaction():
-
                 if reward_type == "drop":
                     row = await conn.fetchrow("""
-                        SELECT creator_id, amount
-                        FROM onyx_economy_drops
-                        WHERE drop_id = $1
-                          AND status = 'pending'
-                          AND expires_at > CURRENT_TIMESTAMP
-                        FOR UPDATE
+                        SELECT creator_id, amount FROM onyx_economy_drops
+                        WHERE drop_id = $1 AND status = 'pending'
+                          AND expires_at > CURRENT_TIMESTAMP FOR UPDATE
                     """, str(reward_id))
-
                     if row and int(row["creator_id"]) == interaction.user.id:
                         return await interaction.response.send_message(
-                            "You cannot claim your own drop!",
-                            ephemeral=True,
+                            "You cannot claim your own drop!", ephemeral=True
                         )
-
                     if row:
                         updated = await conn.fetchrow("""
                             UPDATE onyx_economy_drops
                             SET status = 'claimed', winner_id = $1
-                            WHERE drop_id = $2
-                              AND status = 'pending'
+                            WHERE drop_id = $2 AND status = 'pending'
                               AND expires_at > CURRENT_TIMESTAMP
                             RETURNING amount
                         """, interaction.user.id, str(reward_id))
-
                         if updated:
                             result = await grant_credits(
-                                conn,
-                                interaction.user.id,
-                                int(updated["amount"]),
+                                conn, interaction.user.id, int(updated["amount"]),
                                 source="member_drop_claim",
                                 description="Claimed an ONYX member drop",
                                 reference_id=str(reward_id),
                             )
-
-                else:
+                elif reward_type == "care":
                     row = await conn.fetchrow("""
-                        SELECT amount
-                        FROM onyx_economy_care_packages
-                        WHERE package_id = $1
-                          AND status = 'pending'
-                          AND expires_at > CURRENT_TIMESTAMP
-                        FOR UPDATE
+                        SELECT amount FROM onyx_economy_care_packages
+                        WHERE package_id = $1 AND status = 'pending'
+                          AND expires_at > CURRENT_TIMESTAMP FOR UPDATE
                     """, str(reward_id))
-
                     if row:
                         updated = await conn.fetchrow("""
                             UPDATE onyx_economy_care_packages
                             SET status = 'claimed', winner_id = $1
-                            WHERE package_id = $2
-                              AND status = 'pending'
+                            WHERE package_id = $2 AND status = 'pending'
                               AND expires_at > CURRENT_TIMESTAMP
                             RETURNING amount
                         """, interaction.user.id, str(reward_id))
-
                         if updated:
                             result = await grant_credits(
-                                conn,
-                                interaction.user.id,
-                                int(updated["amount"]),
+                                conn, interaction.user.id, int(updated["amount"]),
                                 source="care_package_claim",
                                 description="Claimed an ONYX care package",
                                 reference_id=str(reward_id),
                             )
+                else:
+                    return await interaction.response.send_message(
+                        "This reward type is not supported.", ephemeral=True
+                    )
 
         if not row or not updated:
             view.stop()
-
             for child in view.children:
                 child.disabled = True
-
             try:
                 await interaction.response.edit_message(view=view)
             except discord.HTTPException:
                 pass
-
             return
 
-        if not result.get("ok"):
+        if not result or not result.get("ok"):
             return await interaction.response.send_message(
                 "Your reward could not be processed. Please contact staff.",
                 ephemeral=True,
             )
 
         view.stop()
-
         for child in view.children:
             child.disabled = True
-
         await interaction.response.edit_message(
             embed=make_embed(
                 "🎉 REWARD CLAIMED",
-                f"{interaction.user.mention} claimed "
-                f"**{money(updated['amount'])}**!\n\n"
+                f"{interaction.user.mention} claimed **{money(updated['amount'])}**!\n\n"
                 "This reward has already been claimed.",
             ),
             view=view,
         )
-
         try:
             await interaction.followup.send(
-                f"🎉 You received {money(updated['amount'])}!",
-                ephemeral=True,
+                f"🎉 You received {money(updated['amount'])}!", ephemeral=True
             )
         except discord.HTTPException:
             pass
 
-    # -----------------------------------------------------
+    # ------------------------------------------------------------------
     # EXPIRATION WORKER
-    # -----------------------------------------------------
+    # ------------------------------------------------------------------
 
     @tasks.loop(seconds=10)
     async def expiration_worker(self):
         if self.bot.db.backend != "postgres":
             return
-
         async with self.bot.db.pool.acquire() as conn:
             expired_drops = await conn.fetch("""
-                SELECT drop_id
-                FROM onyx_economy_drops
-                WHERE status = 'pending'
-                  AND expires_at <= CURRENT_TIMESTAMP
+                SELECT drop_id FROM onyx_economy_drops
+                WHERE status = 'pending' AND expires_at <= CURRENT_TIMESTAMP
                 LIMIT 100
             """)
-
             expired_packages = await conn.fetch("""
-                UPDATE onyx_economy_care_packages
-                SET status = 'expired'
-                WHERE status = 'pending'
-                  AND expires_at <= CURRENT_TIMESTAMP
+                UPDATE onyx_economy_care_packages SET status = 'expired'
+                WHERE status = 'pending' AND expires_at <= CURRENT_TIMESTAMP
                 RETURNING channel_id, message_id
             """)
-
         for row in expired_drops:
             await self.refund_drop(row["drop_id"])
-
         for row in expired_packages:
             await self.disable_message(
-                row["channel_id"],
-                row["message_id"],
+                row["channel_id"], row["message_id"],
                 "⏰ This care package expired without being claimed.",
             )
 
@@ -795,146 +643,106 @@ class Earning(commands.Cog):
     async def disable_message(self, channel_id, message_id, message):
         if not message_id:
             return
-
         channel = self.bot.get_channel(int(channel_id))
-
         if not channel:
             return
-
         try:
             msg = await channel.fetch_message(int(message_id))
-
-            view = discord.ui.View()
-            for child in view.children:
-                child.disabled = True
-
-            await msg.edit(
-                content=message,
-                view=None,
-            )
+            await msg.edit(content=message, view=None)
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             pass
 
-    # -----------------------------------------------------
-    # HOURLY ONYX CARE PACKAGES
-    # -----------------------------------------------------
+    # ------------------------------------------------------------------
+    # SCHEDULED ONYX CARE PACKAGES
+    # ------------------------------------------------------------------
 
     @tasks.loop(seconds=30)
     async def care_package_worker(self):
         if self.bot.db.backend != "postgres":
             return
-
         if not await economy_enabled(self.bot):
             return
 
         async with self.bot.db.pool.acquire() as conn:
             settings = await conn.fetchrow("""
                 SELECT enabled, minimum, maximum
-                FROM onyx_economy_care_settings
-                WHERE id = 1
+                FROM onyx_economy_care_settings WHERE id = 1
             """)
-
         if not settings or not settings["enabled"]:
             return
 
         minimum = int(settings["minimum"])
         maximum = int(settings["maximum"])
-
         if minimum < 1 or maximum < minimum or maximum > MAX_CREDITS:
             return
 
-        # Only one due channel is claimed per worker pass.
         async with self.bot.db.pool.acquire() as conn:
             async with conn.transaction():
                 due = await conn.fetchrow("""
-                    SELECT guild_id, channel_id
+                    SELECT guild_id, channel_id, schedule_mode,
+                           interval_minutes, daily_times, timezone
                     FROM onyx_economy_care_channels
-                    WHERE enabled = TRUE
-                      AND next_drop_at <= CURRENT_TIMESTAMP
+                    WHERE enabled = TRUE AND next_drop_at <= CURRENT_TIMESTAMP
                     ORDER BY next_drop_at ASC
-                    FOR UPDATE SKIP LOCKED
-                    LIMIT 1
+                    FOR UPDATE SKIP LOCKED LIMIT 1
                 """)
-
                 if not due:
                     return
-
+                try:
+                    next_drop = calculate_next_care_drop(
+                        due["schedule_mode"], due["interval_minutes"],
+                        due["daily_times"], due["timezone"],
+                    )
+                except (ValueError, TypeError, KeyError):
+                    next_drop = datetime.now(timezone.utc) + timedelta(minutes=60)
                 await conn.execute("""
                     UPDATE onyx_economy_care_channels
-                    SET next_drop_at =
-                        CURRENT_TIMESTAMP + INTERVAL '60 minutes',
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE guild_id = $1 AND channel_id = $2
-                """, due["guild_id"], due["channel_id"])
+                    SET next_drop_at = $1, updated_at = CURRENT_TIMESTAMP
+                    WHERE guild_id = $2 AND channel_id = $3
+                """, next_drop, due["guild_id"], due["channel_id"])
 
         guild = self.bot.get_guild(int(due["guild_id"]))
-
         if not guild:
             return
-
         channel = guild.get_channel(int(due["channel_id"]))
-
         if not channel:
             return
 
         amount = random.randint(minimum, maximum)
         package_id = uuid.uuid4().hex
-
         async with self.bot.db.pool.acquire() as conn:
             await conn.execute("""
                 INSERT INTO onyx_economy_care_packages (
-                    package_id, guild_id, channel_id,
-                    amount, expires_at
-                )
-                VALUES (
-                    $1, $2, $3, $4,
-                    CURRENT_TIMESTAMP + INTERVAL '60 seconds'
-                )
-            """,
-                package_id,
-                guild.id,
-                channel.id,
-                amount,
-            )
+                    package_id, guild_id, channel_id, amount, expires_at
+                ) VALUES ($1, $2, $3, $4,
+                    CURRENT_TIMESTAMP + INTERVAL '60 seconds')
+            """, package_id, guild.id, channel.id, amount)
 
         embed = make_embed(
             "🎁 ONYX CARE PACKAGE",
             "ONYX has dropped a free Credits package!\n\n"
             f"**Package value:** {money(amount)}\n"
             "**Available for:** 60 seconds\n\n"
-            "The first eligible member to click the button "
-            "receives the entire package.",
+            "The first eligible member to click the button receives the entire package.",
         )
-
         view = RewardClaimView(self, "care", package_id)
-
         try:
             message = await channel.send(embed=embed, view=view)
-
             async with self.bot.db.pool.acquire() as conn:
-                await conn.execute("""
-                    UPDATE onyx_economy_care_packages
-                    SET message_id = $1
-                    WHERE package_id = $2
-                """, message.id, package_id)
-
+                await conn.execute(
+                    "UPDATE onyx_economy_care_packages SET message_id = $1 WHERE package_id = $2",
+                    message.id, package_id,
+                )
             self.bot.add_view(view, message_id=message.id)
-
         except discord.HTTPException:
             async with self.bot.db.pool.acquire() as conn:
                 await conn.execute("""
-                    UPDATE onyx_economy_care_packages
-                    SET status = 'cancelled'
-                    WHERE package_id = $1
-                      AND status = 'pending'
+                    UPDATE onyx_economy_care_packages SET status = 'cancelled'
+                    WHERE package_id = $1 AND status = 'pending'
                 """, package_id)
-
-            # Retry the channel sooner if Discord could not accept the post.
-            async with self.bot.db.pool.acquire() as conn:
                 await conn.execute("""
                     UPDATE onyx_economy_care_channels
-                    SET next_drop_at =
-                        CURRENT_TIMESTAMP + INTERVAL '1 minute'
+                    SET next_drop_at = CURRENT_TIMESTAMP + INTERVAL '1 minute'
                     WHERE guild_id = $1 AND channel_id = $2
                 """, guild.id, channel.id)
 
