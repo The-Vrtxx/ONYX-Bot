@@ -2,6 +2,7 @@
 """Owner-only API for ONYX care packages and per-server schedules."""
 
 import re
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
@@ -55,16 +56,19 @@ async def ensure_care_package_tables(conn):
         ADD COLUMN IF NOT EXISTS schedule_mode TEXT
             NOT NULL DEFAULT 'interval'
     """)
+
     await conn.execute("""
         ALTER TABLE onyx_economy_care_channels
         ADD COLUMN IF NOT EXISTS interval_minutes INTEGER
             NOT NULL DEFAULT 60
     """)
+
     await conn.execute("""
         ALTER TABLE onyx_economy_care_channels
         ADD COLUMN IF NOT EXISTS daily_times TEXT[]
             NOT NULL DEFAULT ARRAY['12:00']
     """)
+
     await conn.execute("""
         ALTER TABLE onyx_economy_care_channels
         ADD COLUMN IF NOT EXISTS timezone TEXT
@@ -133,6 +137,54 @@ def validate_schedule(body):
         raise ValueError("That time zone is not recognized.")
 
     return mode, interval, sorted(normalized_times), timezone_name
+
+
+def calculate_next_care_drop(mode, interval, times, timezone_name):
+    """
+    Calculate the next scheduled drop.
+
+    Interval mode:
+        Runs after the selected number of minutes.
+
+    Daily mode:
+        Runs at the next configured local time in the selected timezone.
+    """
+
+    now_utc = datetime.now(timezone.utc)
+
+    if mode == "interval":
+        return now_utc + timedelta(minutes=interval)
+
+    local_zone = ZoneInfo(timezone_name)
+    local_now = now_utc.astimezone(local_zone)
+
+    upcoming_times = []
+
+    # Check today and the next two days.
+    for day_offset in range(3):
+        target_date = local_now.date() + timedelta(days=day_offset)
+
+        for time_string in times:
+            hour, minute = map(int, time_string.split(":"))
+
+            candidate = datetime(
+                target_date.year,
+                target_date.month,
+                target_date.day,
+                hour,
+                minute,
+                tzinfo=local_zone
+            )
+
+            if candidate > local_now:
+                upcoming_times.append(candidate)
+
+    if not upcoming_times:
+        raise ValueError("Could not calculate the next daily drop time.")
+
+    next_local = min(upcoming_times)
+
+    return next_local.astimezone(timezone.utc)
 
 
 def register_care_package_routes(app, require_owner):
@@ -241,6 +293,7 @@ def register_care_package_routes(app, require_owner):
                             {"error": "enabled must be true or false."},
                             status=400
                         )
+
                     enabled = body["enabled"]
 
                 for key in ("minimum", "maximum"):
@@ -255,7 +308,12 @@ def register_care_package_routes(app, require_owner):
                         or not 1 <= value <= MAX_CREDITS
                     ):
                         return web.json_response(
-                            {"error": f"{key} must be between 1 and {MAX_CREDITS:,}."},
+                            {
+                                "error": (
+                                    f"{key} must be between 1 "
+                                    f"and {MAX_CREDITS:,}."
+                                )
+                            },
                             status=400
                         )
 
@@ -266,7 +324,12 @@ def register_care_package_routes(app, require_owner):
 
                 if minimum > maximum:
                     return web.json_response(
-                        {"error": "Minimum reward cannot exceed maximum reward."},
+                        {
+                            "error": (
+                                "Minimum reward cannot exceed "
+                                "maximum reward."
+                            )
+                        },
                         status=400
                     )
 
@@ -306,7 +369,11 @@ def register_care_package_routes(app, require_owner):
 
         except (TypeError, ValueError):
             return web.json_response(
-                {"error": "Provide valid numeric server and channel IDs."},
+                {
+                    "error": (
+                        "Provide valid numeric server and channel IDs."
+                    )
+                },
                 status=400
             )
         except Exception:
@@ -352,8 +419,11 @@ def register_care_package_routes(app, require_owner):
             channel_id = int(request.match_info["channel_id"])
 
             allowed = {
-                "enabled", "schedule_mode",
-                "interval_minutes", "daily_times", "timezone"
+                "enabled",
+                "schedule_mode",
+                "interval_minutes",
+                "daily_times",
+                "timezone"
             }
 
             if set(body) - allowed or not body:
@@ -366,47 +436,60 @@ def register_care_package_routes(app, require_owner):
             if enabled is not None and not isinstance(enabled, bool):
                 raise ValueError("enabled must be true or false.")
 
-        except (TypeError, ValueError) as error:
-            return web.json_response({"error": str(error)}, status=400)
-
-        async with request.app["db"].acquire() as conn:
-            await ensure_care_package_tables(conn)
-
-            current = await conn.fetchrow("""
-                SELECT enabled
-                FROM onyx_economy_care_channels
-                WHERE guild_id = $1 AND channel_id = $2
-            """, guild_id, channel_id)
-
-            if not current:
-                return web.json_response(
-                    {"error": "Care-package destination not found."},
-                    status=404
-                )
-
-            new_enabled = (
-                current["enabled"] if enabled is None else enabled
-            )
-
-            result = await conn.execute("""
-                UPDATE onyx_economy_care_channels
-                SET enabled = $1,
-                    schedule_mode = $2,
-                    interval_minutes = $3,
-                    daily_times = $4,
-                    timezone = $5,
-                    next_drop_at = CURRENT_TIMESTAMP + INTERVAL '1 minute',
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE guild_id = $6 AND channel_id = $7
-            """,
-                new_enabled,
+            next_drop_at = calculate_next_care_drop(
                 mode,
                 interval,
                 times,
-                timezone_name,
-                guild_id,
-                channel_id,
+                timezone_name
             )
+
+        except (TypeError, ValueError) as error:
+            return web.json_response(
+                {"error": str(error)},
+                status=400
+            )
+
+        async with request.app["db"].acquire() as conn:
+            async with conn.transaction():
+                await ensure_care_package_tables(conn)
+
+                current = await conn.fetchrow("""
+                    SELECT enabled
+                    FROM onyx_economy_care_channels
+                    WHERE guild_id = $1 AND channel_id = $2
+                    FOR UPDATE
+                """, guild_id, channel_id)
+
+                if not current:
+                    return web.json_response(
+                        {"error": "Care-package destination not found."},
+                        status=404
+                    )
+
+                new_enabled = (
+                    current["enabled"] if enabled is None else enabled
+                )
+
+                await conn.execute("""
+                    UPDATE onyx_economy_care_channels
+                    SET enabled = $1,
+                        schedule_mode = $2,
+                        interval_minutes = $3,
+                        daily_times = $4,
+                        timezone = $5,
+                        next_drop_at = $6,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE guild_id = $7 AND channel_id = $8
+                """,
+                    new_enabled,
+                    mode,
+                    interval,
+                    times,
+                    timezone_name,
+                    next_drop_at,
+                    guild_id,
+                    channel_id,
+                )
 
         return web.json_response({
             "ok": True,
@@ -414,7 +497,8 @@ def register_care_package_routes(app, require_owner):
             "schedule_mode": mode,
             "interval_minutes": interval,
             "daily_times": times,
-            "timezone": timezone_name
+            "timezone": timezone_name,
+            "next_drop_at": next_drop_at.isoformat()
         })
 
     async def remove_channel(request):
@@ -425,7 +509,8 @@ def register_care_package_routes(app, require_owner):
             channel_id = int(request.match_info["channel_id"])
         except (TypeError, ValueError):
             return web.json_response(
-                {"error": "Invalid server or channel ID."}, status=400
+                {"error": "Invalid server or channel ID."},
+                status=400
             )
 
         async with request.app["db"].acquire() as conn:
@@ -445,18 +530,25 @@ def register_care_package_routes(app, require_owner):
         return web.json_response({"ok": True})
 
     app.router.add_get(
-        "/api/owner/care-packages", get_settings
+        "/api/owner/care-packages",
+        get_settings
     )
+
     app.router.add_patch(
-        "/api/owner/care-packages/settings", update_settings
+        "/api/owner/care-packages/settings",
+        update_settings
     )
+
     app.router.add_post(
-        "/api/owner/care-packages/channels", add_channel
+        "/api/owner/care-packages/channels",
+        add_channel
     )
+
     app.router.add_patch(
         "/api/owner/care-packages/channels/{guild_id}/{channel_id}",
         update_channel
     )
+
     app.router.add_delete(
         "/api/owner/care-packages/channels/{guild_id}/{channel_id}",
         remove_channel
