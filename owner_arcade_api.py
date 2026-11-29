@@ -15,9 +15,13 @@ DEFAULT_CONFIG = {
     "enabled": True,
     "games": {
         "blackjack": True,
+        "baccarat": True,
         "slots": True,
         "dice": True,
         "betflip": True,
+        "mines": True,
+        "roulette": True,
+        "crash": True,
     },
     "streaks_enabled": True,
     "minimum_wager": 1,
