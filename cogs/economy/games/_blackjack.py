@@ -449,12 +449,9 @@ class BlackjackView(PlayerView):
                 result=result,
             ),
             "view": self,
-            "attachments": [],
-            "file": image_file,
+            "attachments": [image_file],
         }
 
-        # Button callbacks defer immediately, so edit the original message.
-        # Keep the response fallback for any non-deferred caller.
         if interaction.response.is_done():
             await interaction.edit_original_response(**kwargs)
         else:
