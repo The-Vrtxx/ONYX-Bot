@@ -176,46 +176,25 @@ class BlackjackView(PlayerView):
 
     @staticmethod
     def card_display(card, hidden=False):
-        """Render a compact playing card for the ONYX table."""
+        """Render a compact inline ONYX playing card."""
 
         if hidden:
-            return (
-                "```"
-                "┌─────────┐\n"
-                "│ ░░░░░░░ │\n"
-                "│ ░ ONYX ░ │\n"
-                "│ ░░░░░░░ │\n"
-                "└─────────┘"
-                "```"
-            )
+            return "`[ ONYX ]`"
 
         rank, _value, suit = card
-        red = suit in ("♥", "♦")
-        suit_text = f"{suit}"
-
-        return (
-            "```"
-            "┌─────────┐\n"
-            f"│ {rank:<2}      │\n"
-            f"│    {suit_text}    │\n"
-            f"│      {rank:>2} │\n"
-            "└─────────┘"
-            "```"
-        )
+        return f"`[ {rank} {suit} ]`"
 
     @classmethod
     def cards_display(cls, cards, hide_second=False):
-        output = []
+        """Display all cards horizontally."""
 
-        for index, card in enumerate(cards):
-            output.append(
-                cls.card_display(
-                    card,
-                    hidden=hide_second and index == 1,
-                )
+        return "   ".join(
+            cls.card_display(
+                card,
+                hidden=hide_second and index == 1,
             )
-
-        return "\n".join(output)
+            for index, card in enumerate(cards)
+        )
 
     @staticmethod
     def suit_name(card):
@@ -230,24 +209,21 @@ class BlackjackView(PlayerView):
         return self.current["cards"]
 
     def table_embed(self, reveal=False, result=""):
-        """Build the main ONYX Blackjack table display."""
+        """Build the compact ONYX Blackjack table display."""
 
-        dealer_total = self.total(self.dealer) if reveal else "?"
+        dealer_total = (
+            self.total(self.dealer)
+            if reveal
+            else "?"
+        )
 
         embed = discord.Embed(
             title="◆ ONYX CASINO  /  BLACKJACK",
             description=(
-                "```ansi\n"
-                "\u001b[1;36m"
-                "      O N Y X   G A M I N G\n"
-                "\u001b[0m"
-                "\u001b[1;37m"
-                "  BLACKJACK TABLE  •  SIX DECK SHOE\n"
-                "\u001b[0m"
-                "```\n"
-                f"**TABLE WAGER**  `{money(self.bet)}`     "
-                f"**HANDS**  `{len(self.hands)}/{self.MAX_HANDS}`\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━"
+                "**BLACKJACK TABLE**  •  SIX-DECK SHOE\n\n"
+                f"**TABLE WAGER:** `{money(self.bet)}`"
+                f"     **HANDS:** `{len(self.hands)}/{self.MAX_HANDS}`\n"
+                "━━━━━━━━━━━━━━━━━━━━━━"
             ),
             color=ONYX_TEAL,
         )
@@ -268,10 +244,8 @@ class BlackjackView(PlayerView):
         )
 
         embed.add_field(
-            name="━━━━━━━━  YOUR HANDS  ━━━━━━━━",
-            value=(
-                "Your active hand is marked with the teal indicator."
-            ),
+            name="YOUR HANDS",
+            value="Your active hand is marked with 🟢.",
             inline=False,
         )
 
@@ -286,42 +260,54 @@ class BlackjackView(PlayerView):
             )
 
             marker = "🟢" if is_active else "▫️"
-            status = ""
+
+            status_lines = []
 
             if hand["finished"]:
-                status = f"\n**STATUS:** {hand['result']}"
+                status_lines.append(
+                    f"**STATUS:** {hand['result'] or 'Finished'}"
+                )
+            elif is_active:
+                status_lines.append("**STATUS:** IN PLAY")
 
             if hand["doubled"]:
-                status += "\n**DOUBLE DOWN:** Active"
+                status_lines.append("**DOUBLE DOWN**")
 
             if hand["split_aces"]:
-                status += "\n**SPLIT ACES:** One-card limit"
+                status_lines.append("**SPLIT ACES:** One-card limit")
 
             if hand["surrendered"]:
-                status += "\n**SURRENDERED:** Half wager returned"
+                status_lines.append(
+                    "**SURRENDERED:** Half wager returned"
+                )
+
+            hand_value = self.cards_display(cards)
+
+            if status_lines:
+                hand_value += "\n" + "\n".join(status_lines)
 
             embed.add_field(
                 name=(
-                    f"{marker}  HAND {index + 1}  •  "
-                    f"{hand_total}  •  {money(hand['bet'])}"
+                    f"{marker}  HAND {index + 1}"
+                    f"  •  TOTAL: {hand_total}"
+                    f"  •  WAGER: {money(hand['bet'])}"
                 ),
-                value=(
-                    f"{self.cards_display(cards)}"
-                    f"{status or '```ansi\n\u001b[1;36mIN PLAY\u001b[0m\n```' if is_active else status}"
-                ),
-                inline=True,
+                value=hand_value,
+                inline=False,
             )
 
         if self.insurance_bet:
+            insurance_status = (
+                "Dealer Blackjack covered"
+                if self.dealer_blackjack
+                else "Insurance wager placed"
+            )
+
             embed.add_field(
                 name="🛡️ INSURANCE",
                 value=(
-                    f"`{money(self.insurance_bet)}`\n"
-                    + (
-                        "Dealer Blackjack covered"
-                        if self.dealer_blackjack
-                        else "Insurance wager placed"
-                    )
+                    f"**Wager:** {money(self.insurance_bet)}\n"
+                    f"{insurance_status}"
                 ),
                 inline=False,
             )
@@ -343,17 +329,16 @@ class BlackjackView(PlayerView):
                 inline=False,
             )
 
-        if not self.finished:
-            embed.set_footer(
-                text=(
-                    "ONYX CASINO  •  Make your move  •  "
-                    "Game controls belong to the current player"
+        embed.set_footer(
+            text=(
+                "ONYX CASINO  •  "
+                + (
+                    "Round complete"
+                    if self.finished
+                    else "Make your move"
                 )
             )
-        else:
-            embed.set_footer(
-                text="ONYX CASINO  •  Round complete"
-            )
+        )
 
         return embed
 
