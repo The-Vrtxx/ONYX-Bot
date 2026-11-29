@@ -17,6 +17,12 @@ from currency_system import (
     update_discord_user_profile,
 )
 
+from cogs.economy._owner_settings import (
+    activity_is_enabled,
+    economy_is_enabled,
+    get_activity_settings,
+)
+
 from cogs.economy._common import (
     make_embed,
     money,
@@ -183,7 +189,11 @@ class Economy(commands.Cog):
 
         settings = await settings_for(self.bot)
 
-        if not settings or not settings["enabled"]:
+        if (
+            not settings
+            or not settings["enabled"]
+            or not await economy_is_enabled(self.bot.db.pool)
+        ):
             await ctx.send(
                 "The global ONYX economy is currently disabled."
             )
@@ -402,26 +412,44 @@ class Economy(commands.Cog):
         if not await self.available(ctx):
             return
 
-        config = await settings_for(self.bot)
-
-        if action == "daily":
-            amount = int(config["daily_reward"])
-        elif action == "weekly":
-            amount = int(config["weekly_reward"])
-        elif action == "work":
-            amount = random.randint(
-                int(config["work_min"]),
-                int(config["work_max"]),
+        if not await activity_is_enabled(self.bot.db.pool, action):
+            return await ctx.send(
+                f"The **{action}** reward is currently disabled."
             )
+
+        config = await get_activity_settings(
+            self.bot.db.pool,
+            action,
+        )
+
+        if not config:
+            return await ctx.send(
+                "These economy settings could not be loaded."
+            )
+
+        if action in {"daily", "weekly"}:
+            amount = int(config["reward"])
+
+        elif action in {"work", "beg"}:
+            amount = random.randint(
+                int(config["minimum"]),
+                int(config["maximum"]),
+            )
+
+            if action == "beg":
+                success_chance = int(
+                    config.get("success_chance", 65)
+                )
+
+                if random.randint(1, 100) > success_chance:
+                    amount = 0
+
         else:
-            amount = random.randint(
-                int(config["beg_min"]),
-                int(config["beg_max"]),
+            return await ctx.send(
+                "That reward activity is not supported."
             )
-            if random.random() < 0.35:
-                amount = 0
 
-        cooldown = int(config[f"{action}_cooldown"])
+        cooldown = int(config["cooldown"])
 
         success, value = await claim_reward(
             self.bot,
