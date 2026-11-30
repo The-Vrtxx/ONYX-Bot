@@ -1,4 +1,3 @@
-
 """Private ONYX owner/developer portal API routes.
 
 Asset Library management is owner-only. Uploaded asset images are stored in
@@ -31,6 +30,7 @@ CURRENCY_MODES = {"credits", "tokens", "both", "free"}
 ASSET_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 
 EDITABLE_FIELDS = {
+    "category",
     "display_name",
     "description",
     "price_tokens",
@@ -125,6 +125,11 @@ def _validate_asset_values(data, creating=False):
         values["category"] = category
         values["item_id"] = item_id
         values["asset_id"] = f"{category}:{item_id}"
+    elif "category" in data:
+        category = str(data.get("category", "")).strip().lower()
+        if category not in ASSET_CATEGORIES:
+            raise ValueError("Choose a supported asset category.")
+        values["category"] = category
 
     if creating or "display_name" in data:
         name = str(data.get("display_name", "")).strip()
@@ -772,6 +777,36 @@ def register_owner_routes(app, require_user, bot_owner_id):
                         status=404
                     )
 
+                old_category = str(current["category"]).lower()
+                new_category = str(
+                    values.get("category", old_category)
+                ).lower()
+
+                # Keep asset_id stable so image media and version history
+                # remain attached to this asset when its category changes.
+                if new_category != old_category:
+                    # Avoid unique-key collisions for users who already own
+                    # the same item in the destination category.
+                    await conn.execute("""
+                        DELETE FROM onyx_prestige_owned AS old_owned
+                        WHERE LOWER(old_owned.category)=LOWER($1)
+                          AND old_owned.item_id=$2
+                          AND EXISTS (
+                              SELECT 1
+                              FROM onyx_prestige_owned AS new_owned
+                              WHERE new_owned.user_id=old_owned.user_id
+                                AND LOWER(new_owned.category)=LOWER($3)
+                                AND new_owned.item_id=old_owned.item_id
+                          )
+                    """, old_category, current["item_id"], new_category)
+
+                    await conn.execute("""
+                        UPDATE onyx_prestige_owned
+                        SET category=$1
+                        WHERE LOWER(category)=LOWER($2)
+                          AND item_id=$3
+                    """, new_category, old_category, current["item_id"])
+
                 assignments, params = [], []
 
                 for field, value in values.items():
@@ -825,10 +860,108 @@ def register_owner_routes(app, require_user, bot_owner_id):
             "asset": _asset_dict(row)
         })
 
+    async def asset_delete(request):
+        """Safely archive owned assets; permanently delete unused assets."""
+        await require_owner(request)
+        asset_id = request.match_info["asset_id"]
+
+        async with request.app["db"].acquire() as conn:
+            async with conn.transaction():
+                current = await conn.fetchrow("""
+                    SELECT *
+                    FROM onyx_asset_catalog
+                    WHERE asset_id=$1
+                    FOR UPDATE
+                """, asset_id)
+
+                if current is None:
+                    return web.json_response(
+                        {"error": "Asset not found."},
+                        status=404
+                    )
+
+                owned_count = await conn.fetchval("""
+                    SELECT COUNT(*)
+                    FROM onyx_prestige_owned
+                    WHERE LOWER(category)=LOWER($1)
+                      AND item_id=$2
+                """, current["category"], current["item_id"])
+
+                if int(owned_count or 0) > 0:
+                    # Ownership means the asset may still be equipped.
+                    # Archive it instead of deleting user inventory.
+                    row = await conn.fetchrow("""
+                        UPDATE onyx_asset_catalog
+                        SET is_active=0,
+                            is_shop_item=0,
+                            version=version+1,
+                            updated_at=CURRENT_TIMESTAMP
+                        WHERE asset_id=$1
+                        RETURNING *
+                    """, asset_id)
+
+                    await conn.execute("""
+                        INSERT INTO onyx_asset_versions (
+                            asset_id, version, display_name, description,
+                            price_tokens, price_credits, currency_mode,
+                            rarity, image_url, is_active, is_shop_item,
+                            metadata_json, changed_by, change_note
+                        )
+                        VALUES (
+                            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14
+                        )
+                    """,
+                        row["asset_id"],
+                        row["version"],
+                        row["display_name"],
+                        row["description"],
+                        row["price_tokens"],
+                        row["price_credits"],
+                        row["currency_mode"],
+                        row["rarity"],
+                        row["image_url"],
+                        row["is_active"],
+                        row["is_shop_item"],
+                        row["metadata_json"],
+                        require_user(request),
+                        "Archived from catalog; existing ownership preserved"
+                    )
+
+                    return web.json_response({
+                        "ok": True,
+                        "archived": True,
+                        "message": (
+                            "Asset archived. Existing ownership and "
+                            "equipped profiles were preserved."
+                        ),
+                        "asset": _asset_dict(row)
+                    })
+
+                # No user owns this item, so it is safe to remove its
+                # stored image and version history along with the catalog row.
+                await _ensure_asset_media_table(conn)
+                await conn.execute(
+                    "DELETE FROM onyx_asset_media WHERE asset_id=$1",
+                    asset_id
+                )
+                await conn.execute(
+                    "DELETE FROM onyx_asset_versions WHERE asset_id=$1",
+                    asset_id
+                )
+                await conn.execute(
+                    "DELETE FROM onyx_asset_catalog WHERE asset_id=$1",
+                    asset_id
+                )
+
+        return web.json_response({
+            "ok": True,
+            "deleted": True,
+            "message": "Asset permanently deleted."
+        })
+
     async def asset_upload(request):
         """Upload or replace an asset image and save it as a new version."""
         actor_id = await require_owner(request)
-        asset_id = request.match_info["asset_id"]
 
         if (
             request.content_length is not None
@@ -1076,6 +1209,7 @@ def register_owner_routes(app, require_user, bot_owner_id):
     app.router.add_get("/api/owner/assets", assets_list)
     app.router.add_post("/api/owner/assets", asset_create)
     app.router.add_patch("/api/owner/assets/{asset_id}", asset_update)
+    app.router.add_delete("/api/owner/assets/{asset_id}", asset_delete)
 
     app.router.add_post(
         "/api/owner/assets/{asset_id}/upload",
