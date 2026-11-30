@@ -183,8 +183,21 @@ async def _validate_selection(conn, user_id, cosmetics):
         )
 
         if not owned:
+            selected_type = (
+                cosmetics.get("frame_category", "frame")
+                if category == "frame"
+                else category
+            )
+
             raise web.HTTPForbidden(
-                text='{"error":"You do not own one of the selected cosmetics."}',
+                text=json.dumps({
+                    "error": (
+                        f"You do not own the selected "
+                        f"{selected_type} '{item_id}'."
+                    ),
+                    "category": selected_type,
+                    "item_id": item_id,
+                }),
                 content_type="application/json",
             )
 
@@ -226,7 +239,14 @@ async def _validate_selection(conn, user_id, cosmetics):
             return
 
     raise web.HTTPForbidden(
-        text='{"error":"You have not unlocked the selected title."}',
+        text=json.dumps({
+            "error": (
+                f"You have not unlocked the selected title "
+                f"'{title_id}'."
+            ),
+            "category": "title",
+            "item_id": title_id,
+        }),
         content_type="application/json",
     )
 
