@@ -975,9 +975,10 @@ def register_owner_routes(app, require_user, bot_owner_id):
             )
         })
 
-    async def asset_upload(request):
-        """Upload or replace an asset image and save it as a new version."""
-        actor_id = await require_owner(request)
+  async def asset_upload(request):
+    """Upload or replace an asset image and save it as a new version."""
+    actor_id = await require_owner(request)
+    asset_id = request.match_info["asset_id"]
 
         if (
             request.content_length is not None
