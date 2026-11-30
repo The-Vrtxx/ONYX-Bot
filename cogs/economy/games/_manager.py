@@ -136,6 +136,21 @@ class ArcadeManager:
         if not recorded:
             return True
 
+        # Award XP only after a newly recorded arcade round.
+        # The event key prevents duplicate rewards if a result is retried.
+        try:
+            xp_rewards = self.bot.get_cog("XPRewards")
+            if xp_rewards is not None:
+                base_xp = 30 if outcome == "win" else 15
+                await xp_rewards.award_activity(
+                    user_id=game_view.user_id,
+                    reward_key="arcade",
+                    base_amount=base_xp,
+                    event_key=f"arcade:{game_view.reference}:{outcome}",
+                )
+        except Exception:
+            log.exception("Could not award ONYX arcade XP.")
+
         try:
             from cogs.achievements.arcade_bridge import (
                 record_arcade_result,
