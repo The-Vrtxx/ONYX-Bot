@@ -136,6 +136,37 @@ async def evaluate(bot, uid, guild=None, member=None, source="automatic"):
         if not inserted:
             continue
 
+        # Award XP only for a newly unlocked achievement.
+        try:
+            xp_rewards = bot.get_cog("XPRewards")
+
+            if xp_rewards is not None:
+                tier = str(
+                    definition.get("tier", "Bronze")
+                ).casefold()
+
+                tier_xp = {
+                    "bronze": 100,
+                    "silver": 200,
+                    "gold": 400,
+                    "diamond": 700,
+                }
+
+                await xp_rewards.award_activity(
+                    user_id=int(uid),
+                    reward_key="achievement_unlock",
+                    base_amount=tier_xp.get(tier, 100),
+                    event_key=f"achievement:{uid}:{achievement_id}",
+                )
+
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception(
+                "Could not award achievement XP for %s",
+                achievement_id,
+            )
+
         # Preserve the existing achievement credit reward.
         reward = int(definition.get("reward", 0) or 0)
 
