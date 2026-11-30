@@ -216,7 +216,44 @@ def json_error(message, status=400):
         {"error": message},
         status=status
     )
+    
+# API REQUEST LOGGING
+@web.middleware
+async def request_logging(request, handler):
+    started = time.monotonic()
 
+    try:
+        response = await handler(request)
+        elapsed_ms = (time.monotonic() - started) * 1000
+
+        logging.info(
+            "API %s %s -> %s (%.1f ms)",
+            request.method,
+            request.path,
+            response.status,
+            elapsed_ms
+        )
+        return response
+
+    except web.HTTPException as exc:
+        elapsed_ms = (time.monotonic() - started) * 1000
+
+        logging.warning(
+            "API %s %s -> %s (%.1f ms)",
+            request.method,
+            request.path,
+            exc.status,
+            elapsed_ms
+        )
+        raise
+
+    except Exception:
+        logging.exception(
+            "API %s %s failed",
+            request.method,
+            request.path
+        )
+        raise
 
 # CORS / SECURITY HEADERS
 @web.middleware
@@ -1327,7 +1364,7 @@ async def on_cleanup(app):
 # APPLICATION ROUTES
 def create_app():
     app = web.Application(
-        middlewares=[cors_and_security],
+        middlewares=[request_logging, cors_and_security],
         client_max_size=6 * 1024 * 1024
     )
 
