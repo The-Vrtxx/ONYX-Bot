@@ -230,6 +230,32 @@ class Levels(commands.Cog):
             "max_xp": GLOBAL_MAX_XP,
             "cooldown_seconds": GLOBAL_XP_COOLDOWN,
             "double_xp_enabled": False,
+
+            "voice_enabled": True,
+            "voice_xp": 25,
+            "voice_interval_minutes": 5,
+            "voice_daily_cap": 240,
+
+            "reaction_enabled": True,
+            "reaction_xp": 10,
+            "reaction_daily_cap": 50,
+
+            "daily_enabled": True,
+            "daily_xp": 250,
+
+            "weekly_enabled": True,
+            "weekly_xp": 800,
+
+            "arcade_enabled": True,
+            "arcade_win_xp": 30,
+            "arcade_loss_xp": 15,
+            "arcade_push_xp": 15,
+
+            "achievement_enabled": True,
+            "achievement_bronze_xp": 100,
+            "achievement_silver_xp": 200,
+            "achievement_gold_xp": 400,
+            "achievement_diamond_xp": 700,
         }
         self._settings_loaded_at = 0
         self._settings_lock = asyncio.Lock()
@@ -349,28 +375,85 @@ class Levels(commands.Cog):
 
             try:
                 row = await self.bot.db.fetchone("""
-                    SELECT min_xp, max_xp, cooldown_seconds,
-                           double_xp_enabled
+                    SELECT *
                     FROM onyx_global_level_settings
                     WHERE id=1
                 """)
 
                 if row is not None:
-                    minimum = int(row["min_xp"])
-                    maximum = int(row["max_xp"])
-                    cooldown = int(row["cooldown_seconds"])
-                    double_xp = bool(row["double_xp_enabled"])
+                    defaults = self._leveling_settings.copy()
+                    updated = defaults.copy()
 
-                    if (
-                        1 <= minimum <= maximum <= 1000
-                        and 5 <= cooldown <= 86400
+                    boolean_fields = {
+                        "double_xp_enabled",
+                        "voice_enabled",
+                        "reaction_enabled",
+                        "daily_enabled",
+                        "weekly_enabled",
+                        "arcade_enabled",
+                        "achievement_enabled",
+                    }
+
+                    for key, default in defaults.items():
+                        try:
+                            value = row[key]
+                        except (KeyError, IndexError):
+                            value = default
+
+                        if value is None:
+                            value = default
+
+                        if key in boolean_fields:
+                            updated[key] = (
+                                value is True
+                                or str(value).lower() in ("1", "true", "yes")
+                            )
+                        else:
+                            try:
+                                updated[key] = int(value)
+                            except (TypeError, ValueError):
+                                updated[key] = default
+
+                    minimum = updated["min_xp"]
+                    maximum = updated["max_xp"]
+                    cooldown = updated["cooldown_seconds"]
+
+                    if not (1 <= minimum <= maximum <= 1000):
+                        updated["min_xp"] = GLOBAL_MIN_XP
+                        updated["max_xp"] = GLOBAL_MAX_XP
+
+                    if not 5 <= cooldown <= 86400:
+                        updated["cooldown_seconds"] = GLOBAL_XP_COOLDOWN
+
+                    updated["voice_xp"] = max(0, min(10000, updated["voice_xp"]))
+                    updated["voice_interval_minutes"] = max(
+                        1, min(1440, updated["voice_interval_minutes"])
+                    )
+                    updated["voice_daily_cap"] = max(
+                        0, min(100000, updated["voice_daily_cap"])
+                    )
+
+                    updated["reaction_xp"] = max(
+                        0, min(10000, updated["reaction_xp"])
+                    )
+                    updated["reaction_daily_cap"] = max(
+                        0, min(100000, updated["reaction_daily_cap"])
+                    )
+
+                    for key in (
+                        "daily_xp",
+                        "weekly_xp",
+                        "arcade_win_xp",
+                        "arcade_loss_xp",
+                        "arcade_push_xp",
+                        "achievement_bronze_xp",
+                        "achievement_silver_xp",
+                        "achievement_gold_xp",
+                        "achievement_diamond_xp",
                     ):
-                        self._leveling_settings = {
-                            "min_xp": minimum,
-                            "max_xp": maximum,
-                            "cooldown_seconds": cooldown,
-                            "double_xp_enabled": double_xp,
-                        }
+                        updated[key] = max(0, min(100000, updated[key]))
+
+                    self._leveling_settings = updated
 
                 self._settings_loaded_at = now
 
