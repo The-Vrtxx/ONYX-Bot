@@ -108,7 +108,6 @@ class XPRewards(commands.Cog):
 
         settings = await levels.get_leveling_settings()
 
-        # Website-controlled activity settings.
         activity_settings = {
             "voice": ("voice_enabled", "voice_xp", "voice_daily_cap"),
             "reaction": (
@@ -268,8 +267,8 @@ class XPRewards(commands.Cog):
             f"✨ You earned **{awarded:,} XP**."
         )
 
-    @commands.command(name="daily")
-    async def daily(self, ctx):
+    @commands.command(name="xpdaily")
+    async def xpdaily(self, ctx):
         """Claim your daily XP reward."""
         await self.claim_period_reward(
             ctx,
@@ -279,8 +278,8 @@ class XPRewards(commands.Cog):
             "Daily",
         )
 
-    @commands.command(name="weekly")
-    async def weekly(self, ctx):
+    @commands.command(name="xpweekly")
+    async def xpweekly(self, ctx):
         """Claim your weekly XP reward."""
         await self.claim_period_reward(
             ctx,
@@ -310,8 +309,6 @@ class XPRewards(commands.Cog):
             )
             interval_seconds = interval_minutes * 60
 
-            # Shared time bucket prevents duplicate awards when the loop
-            # checks more than once during the same configured interval.
             interval_bucket = (
                 int(datetime.now(timezone.utc).timestamp())
                 // interval_seconds
@@ -330,9 +327,10 @@ class XPRewards(commands.Cog):
                         if voice.self_deaf or voice.deaf:
                             continue
 
-                        # Do not award XP for members sitting in the
-                        # server's designated AFK voice channel.
-                        if guild.afk_channel and channel.id == guild.afk_channel.id:
+                        if (
+                            guild.afk_channel
+                            and channel.id == guild.afk_channel.id
+                        ):
                             continue
 
                         try:
@@ -352,7 +350,9 @@ class XPRewards(commands.Cog):
                             )
 
         except Exception:
-            log.exception("The ONYX voice XP reward loop encountered an error.")
+            log.exception(
+                "The ONYX voice XP reward loop encountered an error."
+            )
 
     @voice_rewards.before_loop
     async def before_voice_rewards(self):
