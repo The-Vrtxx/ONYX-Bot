@@ -1,59 +1,42 @@
-"""
-ONYX XP Rewards
-----------------
-Additional global XP activities. All rewards route through the existing
-Levels.add_xp() method and read the existing global Double XP setting.
 
-Install as: cogs/leveling/xp_rewards.py
-The bot's recursive cog loader should discover this file automatically.
+"""ONYX XP Rewards
+Daily and weekly XP claims, voice XP, reaction XP, and shared reward tracking.
+Uses the existing global Levels cog and respects the global Double XP setting.
 """
 
-from datetime import datetime, timezone, timedelta
-import asyncio
+import logging
+from datetime import datetime, timezone
 
 import discord
 from discord.ext import commands, tasks
 
 
-# Reward values are the NORMAL amounts. Double XP is applied exactly once
-# inside award_xp() for every reward granted by this cog.
-XP_REWARDS = {
-    "daily": 250,
-    "weekly": 800,
-    "voice_interval": 25,       # every 5 qualifying minutes
-    "reaction": 10,
-    "invite": 200,               # helper for a verified invite integration
-    "first_boost": 500,
-}
+log = logging.getLogger(__name__)
 
-VOICE_INTERVAL_SECONDS = 300
+DAILY_XP = 250
+WEEKLY_XP = 800
+
+VOICE_XP = 25
+VOICE_INTERVAL_MINUTES = 5
 VOICE_DAILY_CAP = 240
+
+REACTION_XP = 10
 REACTION_DAILY_CAP = 50
 
 
-def utc_now():
-    return datetime.now(timezone.utc)
-
-
 def utc_day():
-    return utc_now().date().isoformat()
+    return datetime.now(timezone.utc).date().isoformat()
 
 
 def utc_week():
-    now = utc_now()
-    monday = (now - timedelta(days=now.weekday())).date()
-    return monday.isoformat()
+    now = datetime.now(timezone.utc)
+    year, week, _ = now.isocalendar()
+    return f"{year}-W{week:02d}"
 
 
 class XPRewards(commands.Cog):
-    """Daily, weekly, voice, reaction, and reusable activity XP rewards."""
-
     def __init__(self, bot):
         self.bot = bot
-        self._voice_sessions = {}
-        self._voice_award_lock = asyncio.Lock()
-        self._reaction_lock = asyncio.Lock()
-        self.voice_reward_worker.start()
 
     async def cog_load(self):
         await self.bot.db.execute("""
@@ -65,6 +48,7 @@ class XPRewards(commands.Cog):
                 PRIMARY KEY (user_id, reward_key, period_key)
             )
         """)
+
         await self.bot.db.execute("""
             CREATE TABLE IF NOT EXISTS onyx_xp_reward_limits (
                 user_id BIGINT NOT NULL,
@@ -74,190 +58,252 @@ class XPRewards(commands.Cog):
                 PRIMARY KEY (user_id, reward_key, period_key)
             )
         """)
+
         await self.bot.db.execute("""
             CREATE TABLE IF NOT EXISTS onyx_xp_reward_events (
                 event_key TEXT PRIMARY KEY,
                 user_id BIGINT NOT NULL,
                 reward_key TEXT NOT NULL,
+                base_amount INTEGER NOT NULL,
+                awarded_amount INTEGER NOT NULL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
 
-    def cog_unload(self):
-        self.voice_reward_worker.cancel()
+        if not self.voice_rewards.is_running():
+            self.voice_rewards.start()
 
-    async def _levels_cog(self):
+        log.info("ONYX XP Rewards loaded.")
+
+    def cog_unload(self):
+        self.voice_rewards.cancel()
+
+    async def get_levels(self):
         levels = self.bot.get_cog("Levels")
         if levels is None:
-            raise RuntimeError("The Levels cog must be loaded before XPRewards.")
+            raise RuntimeError("The ONYX Levels cog is not loaded.")
         return levels
 
-    async def award_xp(self, user_id: int, base_amount: int, source: str):
-        """
-        Central award entry point for activity XP.
-
-        Reads the current persisted Double XP toggle, doubles the reward once,
-        then calls Levels.add_xp. Never use this for owner/admin manual grants.
-        """
-        if base_amount <= 0:
-            return 0, 0
-
-        levels = await self._levels_cog()
+    async def apply_double_xp(self, amount):
+        levels = await self.get_levels()
         settings = await levels.get_leveling_settings()
-        amount = int(base_amount)
-        if settings.get("double_xp_enabled", False):
-            amount *= 2
+        return amount * 2 if settings.get("double_xp_enabled") else amount
 
-        _, new_row, gained_levels = await levels.add_xp(int(user_id), amount)
-        return amount, gained_levels
+    async def award_activity(
+        self,
+        user_id,
+        reward_key,
+        base_amount,
+        event_key=None,
+        daily_cap=None,
+    ):
+        """Award XP once per event, optionally respecting a daily cap."""
 
-    async def _claim_once(self, user_id: int, reward_key: str, period_key: str):
-        row = await self.bot.db.fetchone(
-            """
-            INSERT INTO onyx_xp_reward_claims(user_id, reward_key, period_key)
-            VALUES (?, ?, ?)
-            ON CONFLICT(user_id, reward_key, period_key) DO NOTHING
-            RETURNING user_id
-            """,
-            (int(user_id), reward_key, period_key),
+        user_id = int(user_id)
+        base_amount = int(base_amount)
+
+        if base_amount <= 0:
+            return False
+
+        if not await self.bot.get_cog("Levels").feature_enabled("leveling"):
+            return False
+
+        if event_key is None:
+            event_key = (
+                f"{reward_key}:{user_id}:{datetime.now(timezone.utc).timestamp()}"
+            )
+
+        existing = await self.bot.db.fetchone(
+            "SELECT event_key FROM onyx_xp_reward_events WHERE event_key=?",
+            (event_key,),
         )
-        return row is not None
 
-    async def _limited_award(self, user_id, reward_key, base_amount, cap, period):
-        """Atomic daily cap for repeatable rewards."""
-        async with self._reaction_lock:
-            row = await self.bot.db.fetchone(
+        if existing:
+            return False
+
+        amount = await self.apply_double_xp(base_amount)
+
+        if daily_cap is not None:
+            day = utc_day()
+
+            current = await self.bot.db.fetchone(
                 """
-                INSERT INTO onyx_xp_reward_limits(user_id, reward_key, period_key, amount)
+                SELECT amount
+                FROM onyx_xp_reward_limits
+                WHERE user_id=? AND reward_key=? AND period_key=?
+                """,
+                (user_id, reward_key, day),
+            )
+
+            already_earned = int(current["amount"]) if current else 0
+            remaining = max(0, int(daily_cap) - already_earned)
+
+            amount = min(amount, remaining)
+
+            if amount <= 0:
+                return False
+
+        inserted = await self.bot.db.fetchone(
+            """
+            INSERT INTO onyx_xp_reward_events
+                (event_key, user_id, reward_key, base_amount, awarded_amount)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(event_key) DO NOTHING
+            RETURNING event_key
+            """,
+            (event_key, user_id, reward_key, base_amount, amount),
+        )
+
+        if not inserted:
+            return False
+
+        if daily_cap is not None:
+            await self.bot.db.execute(
+                """
+                INSERT INTO onyx_xp_reward_limits
+                    (user_id, reward_key, period_key, amount)
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT(user_id, reward_key, period_key)
                 DO UPDATE SET amount =
                     onyx_xp_reward_limits.amount + excluded.amount
-                WHERE onyx_xp_reward_limits.amount + excluded.amount <= ?
-                RETURNING amount
                 """,
-                (int(user_id), reward_key, period, int(base_amount), int(cap)),
+                (user_id, reward_key, utc_day(), amount),
             )
-            if row is None:
-                return 0
-            amount, _ = await self.award_xp(user_id, base_amount, reward_key)
-            return amount
+
+        levels = await self.get_levels()
+        await levels.add_xp(user_id, amount)
+
+        return True
+
+    async def claim_period_reward(
+        self,
+        ctx,
+        reward_key,
+        period_key,
+        amount,
+        label,
+    ):
+        user_id = ctx.author.id
+
+        inserted = await self.bot.db.fetchone(
+            """
+            INSERT INTO onyx_xp_reward_claims
+                (user_id, reward_key, period_key)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id, reward_key, period_key) DO NOTHING
+            RETURNING user_id
+            """,
+            (user_id, reward_key, period_key),
+        )
+
+        if not inserted:
+            return await ctx.send(
+                f"You have already claimed your **{label} XP** reward "
+                f"for this period."
+            )
+
+        awarded = await self.apply_double_xp(amount)
+
+        levels = await self.get_levels()
+        await levels.add_xp(user_id, awarded)
+
+        await ctx.send(
+            f"🎉 {ctx.author.mention}, you claimed your **{label} reward!**\n"
+            f"✨ You earned **{awarded:,} XP**."
+        )
 
     @commands.command(name="daily")
     async def daily(self, ctx):
-        """Claim your daily global XP reward."""
-        if not await self._claim_once(ctx.author.id, "daily", utc_day()):
-            return await ctx.send("⏳ You've already claimed your daily XP reward. Come back tomorrow!")
-
-        amount, gained = await self.award_xp(
-            ctx.author.id, XP_REWARDS["daily"], "daily"
-        )
-        await ctx.send(
-            f"🎁 **Daily reward claimed!** You earned **{amount:,} XP**."
-            + (f" You gained **{gained} level(s)**!" if gained else "")
+        """Claim your daily XP reward."""
+        await self.claim_period_reward(
+            ctx,
+            "daily",
+            utc_day(),
+            DAILY_XP,
+            "Daily",
         )
 
     @commands.command(name="weekly")
     async def weekly(self, ctx):
-        """Claim your weekly global XP reward."""
-        if not await self._claim_once(ctx.author.id, "weekly", utc_week()):
-            return await ctx.send("⏳ You've already claimed your weekly XP reward. Come back next week!")
-
-        amount, gained = await self.award_xp(
-            ctx.author.id, XP_REWARDS["weekly"], "weekly"
-        )
-        await ctx.send(
-            f"🏆 **Weekly reward claimed!** You earned **{amount:,} XP**."
-            + (f" You gained **{gained} level(s)**!" if gained else "")
+        """Claim your weekly XP reward."""
+        await self.claim_period_reward(
+            ctx,
+            "weekly",
+            utc_week(),
+            WEEKLY_XP,
+            "Weekly",
         )
 
-    @commands.Cog.listener()
-    async def on_voice_state_update(self, member, before, after):
-        if member.bot or member.guild is None:
+    @tasks.loop(minutes=VOICE_INTERVAL_MINUTES)
+    async def voice_rewards(self):
+        """Award XP to non-bot members actively connected to voice."""
+
+        if not await self.bot.get_cog("Levels").feature_enabled("leveling"):
             return
-        was_active = before.channel is not None and not before.afk
-        is_active = after.channel is not None and not after.afk
-        key = (member.guild.id, member.id)
 
-        if is_active and not was_active:
-            self._voice_sessions[key] = utc_now()
-        elif was_active and not is_active:
-            self._voice_sessions.pop(key, None)
-
-    @tasks.loop(seconds=VOICE_INTERVAL_SECONDS)
-    async def voice_reward_worker(self):
-        """Award active, non-AFK voice members with a daily XP cap."""
-        for guild in list(self.bot.guilds):
-            for channel in list(guild.voice_channels):
-                for member in list(channel.members):
-                    if member.bot or member.voice is None or member.voice.afk:
+        for guild in self.bot.guilds:
+            for channel in guild.voice_channels:
+                for member in channel.members:
+                    if member.bot:
                         continue
+
+                    if member.voice is None:
+                        continue
+
+                    if member.voice.self_deaf or member.voice.deaf:
+                        continue
+
+                    if member.voice.afk:
+                        continue
+
                     try:
-                        await self._limited_award(
+                        await self.award_activity(
                             member.id,
                             "voice",
-                            XP_REWARDS["voice_interval"],
-                            VOICE_DAILY_CAP,
-                            utc_day(),
+                            VOICE_XP,
+                            event_key=(
+                                f"voice:{member.id}:"
+                                f"{int(datetime.now(timezone.utc).timestamp()) // "
+                                f"(VOICE_INTERVAL_MINUTES * 60)}"
+                            ),
+                            daily_cap=VOICE_DAILY_CAP,
                         )
                     except Exception:
-                        # One user's failed award must not stop the worker.
-                        continue
+                        log.exception(
+                            "Could not award voice XP to user %s",
+                            member.id,
+                        )
 
-    @voice_reward_worker.before_loop
-    async def before_voice_reward_worker(self):
+    @voice_rewards.before_loop
+    async def before_voice_rewards(self):
         await self.bot.wait_until_ready()
 
     @commands.Cog.listener()
     async def on_reaction_add(self, reaction, user):
-        """Award small XP for reactions, with a strict daily cap."""
-        if user.bot or reaction.message.author.bot:
+        """Award small amounts of XP for adding reactions."""
+
+        if user.bot:
             return
+
+        if not reaction.message.guild:
+            return
+
         try:
-            await self._limited_award(
+            await self.award_activity(
                 user.id,
                 "reaction",
-                XP_REWARDS["reaction"],
-                REACTION_DAILY_CAP,
-                utc_day(),
+                REACTION_XP,
+                event_key=(
+                    f"reaction:{reaction.message.id}:"
+                    f"{user.id}:{reaction.emoji}"
+                ),
+                daily_cap=REACTION_DAILY_CAP,
             )
         except Exception:
-            return
-
-    async def award_activity(self, user_id: int, reward_key: str, base_amount=None,
-                             event_key=None):
-        """
-        Public integration helper for other cogs.
-
-        Example:
-            rewards = bot.get_cog("XPRewards")
-            await rewards.award_activity(
-                user_id, "arcade_win", 30,
-                event_key=f"blackjack:{game_id}:{user_id}"
+            log.exception(
+                "Could not award reaction XP to user %s",
+                user.id,
             )
-
-        event_key makes a reward idempotent, preventing duplicate payouts when
-        a game callback or achievement event fires more than once.
-        """
-        if base_amount is None:
-            base_amount = XP_REWARDS.get(reward_key)
-        if base_amount is None or int(base_amount) <= 0:
-            raise ValueError("A positive base_amount is required for this reward.")
-
-        if event_key:
-            inserted = await self.bot.db.fetchone(
-                """
-                INSERT INTO onyx_xp_reward_events(event_key, user_id, reward_key)
-                VALUES (?, ?, ?)
-                ON CONFLICT(event_key) DO NOTHING
-                RETURNING event_key
-                """,
-                (str(event_key), int(user_id), reward_key),
-            )
-            if inserted is None:
-                return 0, 0
-
-        return await self.award_xp(int(user_id), int(base_amount), reward_key)
 
 
 async def setup(bot):
