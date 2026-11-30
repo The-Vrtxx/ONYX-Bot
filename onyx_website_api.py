@@ -38,6 +38,10 @@ from currency_system import (
     spend_credits
 )
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+)
 
 # LEGACY SEED CATALOG
 # Existing owner-dashboard records are never overwritten.
