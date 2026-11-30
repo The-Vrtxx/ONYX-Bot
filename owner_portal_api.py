@@ -860,8 +860,9 @@ def register_owner_routes(app, require_user, bot_owner_id):
             "asset": _asset_dict(row)
         })
 
+    
     async def asset_delete(request):
-        """Safely archive owned assets; permanently delete unused assets."""
+        """Permanently delete an asset and remove all ownership/equipped references."""
         await require_owner(request)
         asset_id = request.match_info["asset_id"]
 
@@ -880,83 +881,98 @@ def register_owner_routes(app, require_user, bot_owner_id):
                         status=404
                     )
 
-                owned_count = await conn.fetchval("""
-                    SELECT COUNT(*)
-                    FROM onyx_prestige_owned
+                category = str(current["category"]).lower()
+                item_id = current["item_id"]
+
+                # Remove the asset from every user's inventory.
+                await conn.execute("""
+                    DELETE FROM onyx_prestige_owned
                     WHERE LOWER(category)=LOWER($1)
                       AND item_id=$2
-                """, current["category"], current["item_id"])
+                """, category, item_id)
 
-                if int(owned_count or 0) > 0:
-                    # Ownership means the asset may still be equipped.
-                    # Archive it instead of deleting user inventory.
-                    row = await conn.fetchrow("""
-                        UPDATE onyx_asset_catalog
-                        SET is_active=0,
-                            is_shop_item=0,
-                            version=version+1,
-                            updated_at=CURRENT_TIMESTAMP
-                        WHERE asset_id=$1
-                        RETURNING *
-                    """, asset_id)
+                # Reset equipped profile slots that reference this asset.
+                # Only update the exact slot associated with this category.
+                if await conn.fetchval(
+                    "SELECT to_regclass('public.onyx_profile_equipped') IS NOT NULL"
+                ):
+                    if category in {"frame", "border"}:
+                        await conn.execute("""
+                            UPDATE onyx_profile_equipped
+                            SET frame_id='default',
+                                frame_category='frame'
+                            WHERE frame_id=$1
+                              AND LOWER(frame_category)=LOWER($2)
+                        """, item_id, category)
 
-                    await conn.execute("""
-                        INSERT INTO onyx_asset_versions (
-                            asset_id, version, display_name, description,
-                            price_tokens, price_credits, currency_mode,
-                            rarity, image_url, is_active, is_shop_item,
-                            metadata_json, changed_by, change_note
-                        )
-                        VALUES (
-                            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14
-                        )
-                    """,
-                        row["asset_id"],
-                        row["version"],
-                        row["display_name"],
-                        row["description"],
-                        row["price_tokens"],
-                        row["price_credits"],
-                        row["currency_mode"],
-                        row["rarity"],
-                        row["image_url"],
-                        row["is_active"],
-                        row["is_shop_item"],
-                        row["metadata_json"],
-                        require_user(request),
-                        "Archived from catalog; existing ownership preserved"
-                    )
+                    elif category == "theme":
+                        await conn.execute("""
+                            UPDATE onyx_profile_equipped
+                            SET theme_id='onyx'
+                            WHERE theme_id=$1
+                        """, item_id)
 
-                    return web.json_response({
-                        "ok": True,
-                        "archived": True,
-                        "message": (
-                            "Asset archived. Existing ownership and "
-                            "equipped profiles were preserved."
-                        ),
-                        "asset": _asset_dict(row)
-                    })
+                    elif category == "emblem":
+                        await conn.execute("""
+                            UPDATE onyx_profile_equipped
+                            SET emblem_id='default'
+                            WHERE emblem_id=$1
+                        """, item_id)
 
-                # No user owns this item, so it is safe to remove its
-                # stored image and version history along with the catalog row.
+                    elif category == "effect":
+                        await conn.execute("""
+                            UPDATE onyx_profile_equipped
+                            SET effect_id='none'
+                            WHERE effect_id=$1
+                        """, item_id)
+
+                    elif category == "background":
+                        await conn.execute("""
+                            UPDATE onyx_profile_equipped
+                            SET background_id='default'
+                            WHERE background_id=$1
+                        """, item_id)
+
+                    elif category == "badge":
+                        await conn.execute("""
+                            UPDATE onyx_profile_equipped
+                            SET badge_id='default'
+                            WHERE badge_id=$1
+                        """, item_id)
+
+                    elif category == "title":
+                        await conn.execute("""
+                            UPDATE onyx_profile_equipped
+                            SET title_id=NULL
+                            WHERE title_id=$1
+                        """, item_id)
+
+                # Remove stored uploads and the complete version history.
                 await _ensure_asset_media_table(conn)
-                await conn.execute(
-                    "DELETE FROM onyx_asset_media WHERE asset_id=$1",
-                    asset_id
-                )
-                await conn.execute(
-                    "DELETE FROM onyx_asset_versions WHERE asset_id=$1",
-                    asset_id
-                )
-                await conn.execute(
-                    "DELETE FROM onyx_asset_catalog WHERE asset_id=$1",
-                    asset_id
-                )
+
+                await conn.execute("""
+                    DELETE FROM onyx_asset_media
+                    WHERE asset_id=$1
+                """, asset_id)
+
+                await conn.execute("""
+                    DELETE FROM onyx_asset_versions
+                    WHERE asset_id=$1
+                """, asset_id)
+
+                # Finally remove the catalog entry.
+                await conn.execute("""
+                    DELETE FROM onyx_asset_catalog
+                    WHERE asset_id=$1
+                """, asset_id)
 
         return web.json_response({
             "ok": True,
             "deleted": True,
-            "message": "Asset permanently deleted."
+            "message": (
+                "Asset permanently deleted. Ownership, uploaded media, "
+                "version history, and equipped references were removed."
+            )
         })
 
     async def asset_upload(request):
