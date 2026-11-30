@@ -910,8 +910,7 @@ async def shop_catalog(request):
         seasonal_section = metadata.get("seasonal_section")
 
         if (
-            category == "event"
-            and seasonal_section
+            seasonal_section
             and seasonal_section not in active_sections
         ):
             continue
@@ -1010,33 +1009,33 @@ async def buy_item(request):
                         "That shop item does not exist.",
                         404
                     )
-    # Do not allow purchases from hidden seasonal sections.
-                if category == "event":
-                    metadata = asset["metadata_json"] or "{}"
+    
+                # Do not allow purchases from hidden seasonal sections.
+                metadata = asset["metadata_json"] or "{}"
 
-                    if isinstance(metadata, str):
-                        try:
-                            metadata = json.loads(metadata)
-                        except (TypeError, json.JSONDecodeError):
-                            metadata = {}
-
-                    if not isinstance(metadata, dict):
+                if isinstance(metadata, str):
+                    try:
+                        metadata = json.loads(metadata)
+                    except (TypeError, json.JSONDecodeError):
                         metadata = {}
 
-                    seasonal_section = metadata.get("seasonal_section")
+                if not isinstance(metadata, dict):
+                    metadata = {}
 
-                    if seasonal_section:
-                        section_active = await conn.fetchval("""
-                            SELECT is_active
-                            FROM onyx_seasonal_sections
-                            WHERE section_id=$1
-                        """, seasonal_section)
+                seasonal_section = metadata.get("seasonal_section")
 
-                        if not section_active:
-                            return json_error(
-                                "This seasonal section is currently unavailable.",
-                                404
-                            )
+                if seasonal_section:
+                    section_active = await conn.fetchval("""
+                        SELECT is_active
+                        FROM onyx_seasonal_sections
+                        WHERE section_id=$1
+                    """, seasonal_section)
+
+                    if not section_active:
+                        return json_error(
+                            "This seasonal section is currently unavailable.",
+                            404
+                        )
 
                 name = asset["display_name"]
                 token_cost = int(asset["price_tokens"])
