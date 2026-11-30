@@ -136,28 +136,41 @@ async def evaluate(bot, uid, guild=None, member=None, source="automatic"):
         if not inserted:
             continue
 
-        # Award XP only for a newly unlocked achievement.
+        # Award configurable XP only for a newly unlocked achievement.
+        # The website controls both the global toggle and each tier amount.
         try:
+            levels = bot.get_cog("Levels")
             xp_rewards = bot.get_cog("XPRewards")
 
-            if xp_rewards is not None:
-                tier = str(
-                    definition.get("tier", "Bronze")
-                ).casefold()
+            if levels is not None and xp_rewards is not None:
+                settings = await levels.get_leveling_settings()
 
-                tier_xp = {
-                    "bronze": 100,
-                    "silver": 200,
-                    "gold": 400,
-                    "diamond": 700,
-                }
+                if settings.get("achievement_enabled", True):
+                    tier = str(
+                        definition.get("tier", "Bronze")
+                    ).casefold()
 
-                await xp_rewards.award_activity(
-                    user_id=int(uid),
-                    reward_key="achievement_unlock",
-                    base_amount=tier_xp.get(tier, 100),
-                    event_key=f"achievement:{uid}:{achievement_id}",
-                )
+                    tier_settings = {
+                        "bronze": "achievement_bronze_xp",
+                        "silver": "achievement_silver_xp",
+                        "gold": "achievement_gold_xp",
+                        "diamond": "achievement_diamond_xp",
+                    }
+
+                    setting_key = tier_settings.get(
+                        tier,
+                        "achievement_bronze_xp",
+                    )
+
+                    tier_xp = int(settings.get(setting_key, 0))
+
+                    if tier_xp > 0:
+                        await xp_rewards.award_activity(
+                            user_id=int(uid),
+                            reward_key="achievement_unlock",
+                            base_amount=tier_xp,
+                            event_key=f"achievement:{uid}:{achievement_id}",
+                        )
 
         except Exception:
             import logging
