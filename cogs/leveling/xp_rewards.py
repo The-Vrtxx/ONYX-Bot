@@ -1,7 +1,9 @@
 
 """ONYX XP Rewards
 Daily and weekly XP claims, voice XP, reaction XP, and shared reward tracking.
-Uses the existing global Levels cog and respects the global Double XP setting.
+
+Reward amounts and activity toggles are read from the existing global
+leveling settings managed by the ONYX website.
 """
 
 import logging
@@ -12,16 +14,6 @@ from discord.ext import commands, tasks
 
 
 log = logging.getLogger(__name__)
-
-DAILY_XP = 250
-WEEKLY_XP = 800
-
-VOICE_XP = 25
-VOICE_INTERVAL_MINUTES = 5
-VOICE_DAILY_CAP = 240
-
-REACTION_XP = 10
-REACTION_DAILY_CAP = 50
 
 
 def utc_day():
@@ -84,10 +76,19 @@ class XPRewards(commands.Cog):
             raise RuntimeError("The ONYX Levels cog is not loaded.")
         return levels
 
-    async def apply_double_xp(self, amount):
+    async def get_settings(self):
         levels = await self.get_levels()
-        settings = await levels.get_leveling_settings()
-        return amount * 2 if settings.get("double_xp_enabled") else amount
+        return await levels.get_leveling_settings()
+
+    async def apply_double_xp(self, amount, settings=None):
+        if settings is None:
+            settings = await self.get_settings()
+
+        return (
+            int(amount) * 2
+            if settings.get("double_xp_enabled", False)
+            else int(amount)
+        )
 
     async def award_activity(
         self,
@@ -100,17 +101,45 @@ class XPRewards(commands.Cog):
         """Award XP once per event, optionally respecting a daily cap."""
 
         user_id = int(user_id)
+        levels = await self.get_levels()
+
+        if not await levels.feature_enabled("leveling"):
+            return False
+
+        settings = await levels.get_leveling_settings()
+
+        # Website-controlled activity settings.
+        activity_settings = {
+            "voice": ("voice_enabled", "voice_xp", "voice_daily_cap"),
+            "reaction": (
+                "reaction_enabled",
+                "reaction_xp",
+                "reaction_daily_cap",
+            ),
+        }
+
+        if reward_key in activity_settings:
+            enabled_key, amount_key, cap_key = activity_settings[reward_key]
+
+            if not settings.get(enabled_key, True):
+                return False
+
+            base_amount = settings.get(amount_key, base_amount)
+            daily_cap = settings.get(cap_key, daily_cap)
+
+        elif reward_key == "arcade":
+            if not settings.get("arcade_enabled", True):
+                return False
+
         base_amount = int(base_amount)
 
         if base_amount <= 0:
             return False
 
-        if not await self.bot.get_cog("Levels").feature_enabled("leveling"):
-            return False
-
         if event_key is None:
             event_key = (
-                f"{reward_key}:{user_id}:{datetime.now(timezone.utc).timestamp()}"
+                f"{reward_key}:{user_id}:"
+                f"{datetime.now(timezone.utc).timestamp()}"
             )
 
         existing = await self.bot.db.fetchone(
@@ -121,7 +150,7 @@ class XPRewards(commands.Cog):
         if existing:
             return False
 
-        amount = await self.apply_double_xp(base_amount)
+        amount = await self.apply_double_xp(base_amount, settings)
 
         if daily_cap is not None:
             day = utc_day()
@@ -170,9 +199,7 @@ class XPRewards(commands.Cog):
                 (user_id, reward_key, utc_day(), amount),
             )
 
-        levels = await self.get_levels()
         await levels.add_xp(user_id, amount)
-
         return True
 
     async def claim_period_reward(
@@ -184,6 +211,36 @@ class XPRewards(commands.Cog):
         label,
     ):
         user_id = ctx.author.id
+        levels = await self.get_levels()
+
+        if not await levels.feature_enabled("leveling"):
+            return await ctx.send(
+                "Global leveling is currently disabled."
+            )
+
+        settings = await levels.get_leveling_settings()
+
+        reward_settings = {
+            "daily": ("daily_enabled", "daily_xp"),
+            "weekly": ("weekly_enabled", "weekly_xp"),
+        }
+
+        if reward_key not in reward_settings:
+            return await ctx.send("This XP reward is not configured.")
+
+        enabled_key, amount_key = reward_settings[reward_key]
+
+        if not settings.get(enabled_key, True):
+            return await ctx.send(
+                f"The **{label} XP reward** is currently disabled."
+            )
+
+        amount = int(settings.get(amount_key, amount))
+
+        if amount <= 0:
+            return await ctx.send(
+                f"The **{label} XP reward** is currently set to 0."
+            )
 
         inserted = await self.bot.db.fetchone(
             """
@@ -202,9 +259,8 @@ class XPRewards(commands.Cog):
                 f"for this period."
             )
 
-        awarded = await self.apply_double_xp(amount)
+        awarded = await self.apply_double_xp(amount, settings)
 
-        levels = await self.get_levels()
         await levels.add_xp(user_id, awarded)
 
         await ctx.send(
@@ -219,7 +275,7 @@ class XPRewards(commands.Cog):
             ctx,
             "daily",
             utc_day(),
-            DAILY_XP,
+            250,
             "Daily",
         )
 
@@ -230,49 +286,73 @@ class XPRewards(commands.Cog):
             ctx,
             "weekly",
             utc_week(),
-            WEEKLY_XP,
+            800,
             "Weekly",
         )
 
-    @tasks.loop(minutes=VOICE_INTERVAL_MINUTES)
+    @tasks.loop(seconds=30)
     async def voice_rewards(self):
-        """Award XP to non-bot members actively connected to voice."""
+        """Award XP to eligible members connected to voice."""
 
-        if not await self.bot.get_cog("Levels").feature_enabled("leveling"):
-            return
+        try:
+            levels = await self.get_levels()
 
-        for guild in self.bot.guilds:
-            for channel in guild.voice_channels:
-                for member in channel.members:
-                    if member.bot:
-                        continue
+            if not await levels.feature_enabled("leveling"):
+                return
 
-                    if member.voice is None:
-                        continue
+            settings = await levels.get_leveling_settings()
 
-                    if member.voice.self_deaf or member.voice.deaf:
-                        continue
+            if not settings.get("voice_enabled", True):
+                return
 
-                    if member.voice.afk:
-                        continue
+            interval_minutes = max(
+                1, int(settings.get("voice_interval_minutes", 5))
+            )
+            interval_seconds = interval_minutes * 60
 
-                    try:
-                        await self.award_activity(
-                            member.id,
-                            "voice",
-                            VOICE_XP,
-                            event_key=(
-                                f"voice:{member.id}:"
-                                f"{int(datetime.now(timezone.utc).timestamp()) // "
-                                f"(VOICE_INTERVAL_MINUTES * 60)}"
-                            ),
-                            daily_cap=VOICE_DAILY_CAP,
-                        )
-                    except Exception:
-                        log.exception(
-                            "Could not award voice XP to user %s",
-                            member.id,
-                        )
+            # Shared time bucket prevents duplicate awards when the loop
+            # checks more than once during the same configured interval.
+            interval_bucket = (
+                int(datetime.now(timezone.utc).timestamp())
+                // interval_seconds
+            )
+
+            for guild in self.bot.guilds:
+                for channel in guild.voice_channels:
+                    for member in channel.members:
+                        if member.bot:
+                            continue
+
+                        voice = member.voice
+                        if voice is None:
+                            continue
+
+                        if voice.self_deaf or voice.deaf:
+                            continue
+
+                        # Do not award XP for members sitting in the
+                        # server's designated AFK voice channel.
+                        if guild.afk_channel and channel.id == guild.afk_channel.id:
+                            continue
+
+                        try:
+                            await self.award_activity(
+                                member.id,
+                                "voice",
+                                settings.get("voice_xp", 25),
+                                event_key=(
+                                    f"voice:{member.id}:{interval_bucket}"
+                                ),
+                                daily_cap=settings.get("voice_daily_cap", 240),
+                            )
+                        except Exception:
+                            log.exception(
+                                "Could not award voice XP to user %s",
+                                member.id,
+                            )
+
+        except Exception:
+            log.exception("The ONYX voice XP reward loop encountered an error.")
 
     @voice_rewards.before_loop
     async def before_voice_rewards(self):
@@ -280,7 +360,7 @@ class XPRewards(commands.Cog):
 
     @commands.Cog.listener()
     async def on_reaction_add(self, reaction, user):
-        """Award small amounts of XP for adding reactions."""
+        """Award XP for adding a reaction."""
 
         if user.bot:
             return
@@ -292,12 +372,12 @@ class XPRewards(commands.Cog):
             await self.award_activity(
                 user.id,
                 "reaction",
-                REACTION_XP,
+                10,
                 event_key=(
                     f"reaction:{reaction.message.id}:"
                     f"{user.id}:{reaction.emoji}"
                 ),
-                daily_cap=REACTION_DAILY_CAP,
+                daily_cap=50,
             )
         except Exception:
             log.exception(
