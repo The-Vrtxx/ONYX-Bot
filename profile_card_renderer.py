@@ -108,12 +108,14 @@ def _get_cosmetic_asset(category, item_id):
     category = str(category or "").strip().lower()
     item_id = str(item_id or "").strip().lower()
 
+    # Uploaded effects are now supported alongside the other cosmetics.
     if category not in {
         "background",
         "emblem",
         "badge",
         "frame",
         "border",
+        "effect",
     }:
         return None
 
@@ -275,7 +277,7 @@ def _draw_small_cosmetic(image, asset, position, max_size):
 
 
 def _draw_frame_asset(image, frame_asset):
-    """Overlay a transparent Asset Library frame or border over the card."""
+    """Overlay transparent Asset Library artwork over the profile card."""
     if frame_asset is None:
         return image
 
@@ -320,11 +322,21 @@ def render_onyx_profile_card(
     effect_key = str(cosmetics.get("effect_id") or "none").lower()
 
     background_id = cosmetics.get("background_id")
+
     frame_asset = (
         _get_cosmetic_asset(frame_category, frame_key)
         if frame_key != "default"
         else None
     )
+
+    # Load the uploaded effect selected in the Rank Customization Studio.
+    # The Asset Library category is singular: effect.
+    effect_asset = (
+        _get_cosmetic_asset("effect", effect_key)
+        if effect_key not in {"", "none"}
+        else None
+    )
+
     cosmetic_emblem_id = cosmetics.get("emblem_id")
     cosmetic_badge_id = cosmetics.get("badge_id")
     cosmetic_title_id = cosmetics.get("title_id")
@@ -369,7 +381,7 @@ def render_onyx_profile_card(
         fill=tuple(max(0, c - 8) for c in theme[1]),
     )
 
-    # Card effects.
+    # Existing built-in card effects remain supported.
     effect_color = CARD_EFFECTS.get(effect_key)
 
     if effect_color:
@@ -633,7 +645,7 @@ def render_onyx_profile_card(
             (68, 68),
         )
         draw = ImageDraw.Draw(image)
-    
+
     # Cosmetic badge is also separate from the progression insignia.
     cosmetic_badge = _get_cosmetic_asset(
         "badge",
@@ -686,9 +698,12 @@ def render_onyx_profile_card(
         fill=(235, 242, 248),
     )
 
-    # Transparent Asset Library frame/border artwork sits above card content.
-    # If no uploaded artwork is available, the legacy drawn frame remains.
+    # Uploaded transparent frame/border artwork sits above card content.
     image = _draw_frame_asset(image, frame_asset)
+
+    # Uploaded transparent effects also overlay the completed card.
+    # This allows seasonal effects such as Christmas Aura to work.
+    image = _draw_frame_asset(image, effect_asset)
 
     # Return a PNG in memory.
     output = BytesIO()
