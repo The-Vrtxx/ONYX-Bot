@@ -68,9 +68,11 @@ async def record_arcade_result(
             (user_id, game, won)
         VALUES (?, ?, ?)
         ON CONFLICT(user_id, game)
-        DO UPDATE SET won=MAX(
-            onyx_achievement_arcade_games.won,
-            excluded.won
+        DO UPDATE SET won=CASE
+    WHEN onyx_achievement_arcade_games.won < excluded.won
+    THEN excluded.won
+    ELSE onyx_achievement_arcade_games.won
+END
         )
         """,
         (uid, game, 1 if outcome == "win" else 0),
