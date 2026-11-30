@@ -62,6 +62,7 @@ async def record_arcade_result(
         max(current_biggest, payout),
     )
 
+    
     await db.execute(
         """
         INSERT INTO onyx_achievement_arcade_games
@@ -69,14 +70,14 @@ async def record_arcade_result(
         VALUES (?, ?, ?)
         ON CONFLICT(user_id, game)
         DO UPDATE SET won=CASE
-    WHEN onyx_achievement_arcade_games.won < excluded.won
-    THEN excluded.won
-    ELSE onyx_achievement_arcade_games.won
-END
-        )
+            WHEN onyx_achievement_arcade_games.won < excluded.won
+            THEN excluded.won
+            ELSE onyx_achievement_arcade_games.won
+        END
         """,
         (uid, game, 1 if outcome == "win" else 0),
     )
+
 
     row = await db.fetchone(
         """
