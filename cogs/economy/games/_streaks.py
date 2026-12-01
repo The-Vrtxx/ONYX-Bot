@@ -1,4 +1,3 @@
-
 """ONYX arcade streak engine.
 
 A streak keeps its winnings in PostgreSQL until the player cashes out.
@@ -18,7 +17,7 @@ from currency_system import (
 )
 from cogs.economy.games._controls import (
     get_arcade_config,
-    streaks_are_enabled,
+    streak_game_is_enabled,
 )
 
 
@@ -83,10 +82,10 @@ async def get_streak(bot, user_id):
 async def create_streak(bot, user_id, initial_pot, game, reference=None):
     """Create a streak after a player's first game win."""
 
-    if not await streaks_are_enabled(bot):
+    if not await streak_game_is_enabled(bot, game):
         return {
             "ok": False,
-            "error": "Arcade streaks are currently disabled.",
+            "error": "This game is not eligible for arcade streaks.",
         }
 
     user_id = int(user_id)
@@ -149,12 +148,12 @@ async def create_streak(bot, user_id, initial_pot, game, reference=None):
 
 
 async def begin_streak_round(bot, user_id, game):
-    """Lock an active streak while the player plays the next game."""
+    """Lock an active streak while the player plays the next streak-eligible game."""
 
-    if not await streaks_are_enabled(bot):
+    if not await streak_game_is_enabled(bot, game):
         return {
             "ok": False,
-            "error": "Arcade streaks are currently disabled. You can still cash out your existing pot.",
+            "error": "This game is not eligible for arcade streaks. Your existing pot is safe to cash out.",
         }
 
     config = await get_arcade_config(bot)
