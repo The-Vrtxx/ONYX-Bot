@@ -11,6 +11,12 @@ from cogs.economy.games._streaks import cash_out_streak
 class StreakDecisionView(discord.ui.View):
     """Let a player cash out or continue an arcade streak."""
 
+    # This list is used by refresh_controls() below.
+    GAMES = (
+        "blackjack", "slots", "dice", "betflip",
+        "mines", "roulette", "baccarat",
+    )
+
     def __init__(self, bot, user_id, streak, launch_game, timeout=180):
         super().__init__(timeout=timeout)
         self.bot = bot
@@ -66,10 +72,10 @@ class StreakDecisionView(discord.ui.View):
         multiplier = int(self.streak["next_multiplier"])
         limits = await self.refresh_controls()
         description = (
-            f"**Current Streak:** {wins} win(s)\n"
-            f"**Streak Pot:** {money(pot)}\n"
-            f"**Next Win Multiplier:** {multiplier}x\n\n"
-            "Your winnings are waiting.\n"
+            f"**Current Streak:** {wins} win(s)\\n"
+            f"**Streak Pot:** {money(pot)}\\n"
+            f"**Next Win Multiplier:** {multiplier}x\\n\\n"
+            "Your winnings are waiting.\\n"
             "Cash out to keep them, or risk the entire pot on another game."
         )
         if not limits["can_continue"]:
@@ -77,7 +83,7 @@ class StreakDecisionView(discord.ui.View):
                 reason = f"You reached the maximum of {limits['maximum_wins']} streak wins."
             else:
                 reason = "Streak continuation is disabled, no eligible games are available, or the next payout exceeds the current limit."
-            description += f"\n\n⚠️ **Cashout required.** {reason}"
+            description += f"\\n\\n⚠️ **Cashout required.** {reason}"
         return make_embed("🔥 ONYX STREAK", description)
 
     @discord.ui.button(
@@ -107,9 +113,9 @@ class StreakDecisionView(discord.ui.View):
                 embed=make_embed(
                     "💰 STREAK CASHED OUT",
                     (
-                        f"🎉 You secured **{money(result['amount'])}**!\n\n"
-                        f"**Streak Wins:** {result['streak_wins']}\n"
-                        f"**New Balance:** {money(result['credits'])}\n\n"
+                        f"🎉 You secured **{money(result['amount'])}**!\\n\\n"
+                        f"**Streak Wins:** {result['streak_wins']}\\n"
+                        f"**New Balance:** {money(result['credits'])}\\n\\n"
                         "Your ONYX streak is complete."
                     ),
                 ),
@@ -142,8 +148,8 @@ class StreakDecisionView(discord.ui.View):
             embed=make_embed(
                 "🔥 CONTINUE YOUR STREAK",
                 (
-                    f"**Pot at Risk:** {money(self.streak['pot'])}\n"
-                    f"**Next Win:** {self.streak['next_multiplier']}x the pot\n\n"
+                    f"**Pot at Risk:** {money(self.streak['pot'])}\\n"
+                    f"**Next Win:** {self.streak['next_multiplier']}x the pot\\n\\n"
                     "Choose which game you want to play."
                 ),
             ),
