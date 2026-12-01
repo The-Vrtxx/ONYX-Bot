@@ -1,5 +1,5 @@
 
-"""ONYX Casino Blackjack — aligned playing cards and clean casino table."""
+"""ONYX Casino Blackjack — refined, mobile-safe playing card renderer."""
 
 from io import BytesIO
 
@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 WIDTH = 1000
-HEIGHT = 760
+HEIGHT = 780
 
 FELT_TOP = (48, 137, 83)
 FELT_BOTTOM = (24, 104, 61)
@@ -21,6 +21,9 @@ WHITE = (255, 255, 245)
 RED = (195, 35, 43)
 BLACK = (24, 27, 27)
 CARD_WHITE = (255, 254, 248)
+
+SAFE_LEFT = 135
+SAFE_RIGHT = 865
 
 
 def load_font(size, bold=False):
@@ -67,12 +70,8 @@ def centered(draw, x, y, text, font, color):
 
 
 def right_aligned(draw, right, top, text, font, color):
-    box = draw.textbbox((0, 0), str(text), font=font)
-
-    width = box[2] - box[0]
-
     draw.text(
-        (right - width, top),
+        (right - measure(draw, text, font), top),
         str(text),
         font=font,
         fill=color,
@@ -135,15 +134,16 @@ def create_background():
 
 
 def draw_brand(draw, wager, streak):
+    # Keep branding away from mobile crop edges.
     draw.text(
-        (90, 25),
+        (SAFE_LEFT, 25),
         "ONYX",
         font=FONT_BRAND,
         fill=WHITE,
     )
 
     draw.text(
-        (177, 33),
+        (SAFE_LEFT + 87, 33),
         "CASINO",
         font=FONT_SMALL,
         fill=(225, 238, 220),
@@ -151,7 +151,7 @@ def draw_brand(draw, wager, streak):
 
     rounded(
         draw,
-        (735, 20, 910, 65),
+        (690, 20, SAFE_RIGHT, 65),
         17,
         (8, 69, 47),
         outline=(40, 153, 113),
@@ -159,24 +159,17 @@ def draw_brand(draw, wager, streak):
     )
 
     draw.text(
-        (752, 34),
+        (708, 34),
         "BET",
         font=FONT_SMALL,
         fill=GOLD_LIGHT,
     )
 
     draw.text(
-        (800, 33),
+        (755, 33),
         f"{int(wager):,}",
         font=FONT_SMALL,
         fill=WHITE,
-    )
-
-    draw.text(
-        (855, 34),
-        "CR",
-        font=FONT_SMALL,
-        fill=GOLD_LIGHT,
     )
 
     if streak:
@@ -238,24 +231,92 @@ def draw_banner(draw):
     )
 
 
+def draw_card_corners(draw, x, y, width, height, rank, suit, scale, color):
+    """Draw one corner design and rotate its copy for the opposite corner."""
+
+    inset = max(6, int(10 * scale))
+
+    rank_font = load_font(
+        max(13, int(27 * scale)),
+        True,
+    )
+
+    suit_font = load_font(
+        max(13, int(29 * scale)),
+        True,
+    )
+
+    # Wide enough for 10, J, Q, K and A.
+    corner_width = max(38, int(48 * scale))
+    corner_height = max(55, int(75 * scale))
+
+    corner = Image.new(
+        "RGBA",
+        (corner_width, corner_height),
+        (0, 0, 0, 0),
+    )
+
+    corner_draw = ImageDraw.Draw(corner)
+
+    # Top-left rank.
+    corner_draw.text(
+        (0, 0),
+        str(rank),
+        font=rank_font,
+        fill=color,
+    )
+
+    rank_box = corner_draw.textbbox(
+        (0, 0),
+        str(rank),
+        font=rank_font,
+    )
+
+    rank_height = rank_box[3] - rank_box[1]
+
+    # Top-left suit.
+    corner_draw.text(
+        (
+            1,
+            rank_height + max(1, int(2 * scale)),
+        ),
+        suit,
+        font=suit_font,
+        fill=color,
+    )
+
+    # Paste the top-left corner with transparency.
+    draw._image.paste(
+        corner,
+        (x + inset, y + inset),
+        corner,
+    )
+
+    # Rotate the exact same corner 180 degrees.
+    bottom_corner = corner.rotate(
+        180,
+        expand=False,
+    )
+
+    draw._image.paste(
+        bottom_corner,
+        (
+            x + width - inset - corner_width,
+            y + height - inset - corner_height,
+        ),
+        bottom_corner,
+    )
+
+
 def draw_card(draw, x, y, card, scale=1.0, hidden=False):
-    """Draw a card with consistently aligned corner markings."""
+    """Draw a card with matching, mirrored corner markings."""
 
     width = max(1, int(116 * scale))
     height = max(1, int(162 * scale))
 
-    # Scale all card typography and spacing together.
-    rank_size = max(13, int(27 * scale))
-    corner_suit_size = max(13, int(29 * scale))
-    center_suit_size = max(28, int(76 * scale))
+    radius = max(4, int(9 * scale))
 
-    inset = max(5, int(10 * scale))
-
-    rank_font = load_font(rank_size, True)
-    corner_suit_font = load_font(corner_suit_size, True)
-    center_suit_font = load_font(center_suit_size, True)
-
-    # Shadow.
+    # Card shadow.
     rounded(
         draw,
         (
@@ -264,7 +325,7 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
             x + width + max(2, int(5 * scale)),
             y + height + max(2, int(6 * scale)),
         ),
-        max(4, int(9 * scale)),
+        radius,
         (12, 54, 31),
     )
 
@@ -272,11 +333,13 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
         rounded(
             draw,
             (x, y, x + width, y + height),
-            max(4, int(9 * scale)),
+            radius,
             (12, 62, 57),
             outline=GOLD,
             width=max(1, int(3 * scale)),
         )
+
+        inset = max(6, int(9 * scale))
 
         rounded(
             draw,
@@ -319,43 +382,42 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
     rounded(
         draw,
         (x, y, x + width, y + height),
-        max(4, int(9 * scale)),
+        radius,
         CARD_WHITE,
         outline=(219, 216, 204),
         width=max(1, int(2 * scale)),
     )
 
-    # Fixed corner layout:
-    # Rank at top-left, suit immediately below.
-    draw.text(
-        (x + inset, y + inset - 1),
-        str(rank),
-        font=rank_font,
-        fill=color,
-    )
-
-    draw.text(
-        (
-            x + inset + max(0, int(1 * scale)),
-            y + inset + rank_size + max(1, int(1 * scale)),
-        ),
+    # Matching top-left and rotated bottom-right corners.
+    draw_card_corners(
+        draw,
+        x,
+        y,
+        width,
+        height,
+        rank,
         suit,
-        font=corner_suit_font,
-        fill=color,
+        scale,
+        color,
     )
 
-    # Center suit is positioned from its actual text bounds.
-    center_box = draw.textbbox(
+    # Center suit.
+    center_font = load_font(
+        max(30, int(76 * scale)),
+        True,
+    )
+
+    box = draw.textbbox(
         (0, 0),
         suit,
-        font=center_suit_font,
+        font=center_font,
     )
 
-    center_width = center_box[2] - center_box[0]
-    center_height = center_box[3] - center_box[1]
+    suit_width = box[2] - box[0]
+    suit_height = box[3] - box[1]
 
-    center_x = x + (width - center_width) / 2
-    center_y = y + (height - center_height) / 2
+    center_x = x + (width - suit_width) / 2
+    center_y = y + (height - suit_height) / 2
 
     draw.text(
         (
@@ -363,64 +425,8 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
             center_y - int(3 * scale),
         ),
         suit,
-        font=center_suit_font,
+        font=center_font,
         fill=color,
-    )
-
-    # Bottom-right corner:
-    # Rank and suit share the same right alignment.
-    bottom_rank_box = draw.textbbox(
-        (0, 0),
-        str(rank),
-        font=rank_font,
-    )
-
-    bottom_rank_height = (
-        bottom_rank_box[3] - bottom_rank_box[1]
-    )
-
-    bottom_suit_box = draw.textbbox(
-        (0, 0),
-        suit,
-        font=corner_suit_font,
-    )
-
-    bottom_suit_height = (
-        bottom_suit_box[3] - bottom_suit_box[1]
-    )
-
-    right_edge = x + width - inset
-
-    rank_y = (
-        y + height
-        - inset
-        - bottom_suit_height
-        - bottom_rank_height
-        - max(1, int(1 * scale))
-    )
-
-    suit_y = (
-        y + height
-        - inset
-        - bottom_suit_height
-    )
-
-    right_aligned(
-        draw,
-        right_edge,
-        rank_y,
-        str(rank),
-        rank_font,
-        color,
-    )
-
-    right_aligned(
-        draw,
-        right_edge,
-        suit_y,
-        suit,
-        corner_suit_font,
-        color,
     )
 
     return width, height
@@ -507,7 +513,7 @@ def hand_total(cards):
 
 def draw_dealer(draw, dealer, reveal):
     draw.text(
-        (90, 95),
+        (SAFE_LEFT, 95),
         "DEALER",
         font=FONT_LABEL,
         fill=WHITE,
@@ -521,7 +527,7 @@ def draw_dealer(draw, dealer, reveal):
 
     right_aligned(
         draw,
-        910,
+        SAFE_RIGHT,
         91,
         total,
         FONT_TOTAL,
@@ -535,7 +541,7 @@ def draw_dealer(draw, dealer, reveal):
         preferred_scale=1.25,
         hide_second=not reveal,
         center_x=WIDTH // 2,
-        maximum_width=800,
+        maximum_width=730,
     )
 
 
@@ -547,17 +553,17 @@ def draw_player(draw, hands, active_hand, result):
 
     if count == 1:
         centers = [WIDTH // 2]
-        label_positions = [90]
+        label_positions = [SAFE_LEFT]
         card_scale = 1.25
 
     elif count == 2:
         centers = [275, 725]
-        label_positions = [90, 545]
+        label_positions = [SAFE_LEFT, 530]
         card_scale = 0.77
 
     else:
         centers = [275, 725, 275, 725]
-        label_positions = [90, 545, 90, 545]
+        label_positions = [SAFE_LEFT, 530, SAFE_LEFT, 530]
         card_scale = 0.55
 
     for index, hand in enumerate(hands[:4]):
@@ -607,7 +613,7 @@ def draw_player(draw, hands, active_hand, result):
 
         right_aligned(
             draw,
-            850,
+            SAFE_RIGHT,
             487,
             str(total),
             FONT_TOTAL,
@@ -620,7 +626,7 @@ def draw_player(draw, hands, active_hand, result):
             y=535,
             preferred_scale=card_scale,
             center_x=center_x,
-            maximum_width=800 if count == 1 else 400,
+            maximum_width=730 if count == 1 else 350,
         )
 
         status = hand.get("result")
@@ -654,7 +660,7 @@ def draw_player(draw, hands, active_hand, result):
             card_height = int(162 * scale)
 
             status_y = min(
-                HEIGHT - 36,
+                HEIGHT - 35,
                 535 + card_height + 9,
             )
 
