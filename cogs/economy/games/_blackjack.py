@@ -210,24 +210,40 @@ class BlackjackView(PlayerView):
         return self.current["cards"]
 
     def table_embed(self, reveal=False, result=""):
-        """Build a clean, minimal Blackjack embed."""
+        """Build a cleaner ONYX Blackjack embed."""
 
         dealer_total = (
             self.total(self.dealer)
             if reveal
-            else "?"
+            else "Hidden"
         )
 
         embed = discord.Embed(
-            title="◆ ONYX BLACKJACK",
-            description=f"**WAGER:** {money(self.bet)} Credits",
+            title="♠  ONYX BLACKJACK",
+            description=(
+                f"**WAGER**\n"
+                f"💰 {money(self.bet)}"
+            ),
             color=ONYX_TEAL,
         )
 
+        if self.streak_id:
+            embed.description += "\n🔥 **STREAK ROUND**"
+
         embed.add_field(
-            name=f"♠ DEALER · {dealer_total}",
-            value="\u200b",
-            inline=False,
+            name="♠  DEALER",
+            value=f"**Total:** {dealer_total}",
+            inline=True,
+        )
+
+        embed.add_field(
+            name="🎮  TABLE STATUS",
+            value=(
+                "🏁 Round complete"
+                if self.finished
+                else "Your turn"
+            ),
+            inline=True,
         )
 
         for index, hand in enumerate(self.hands):
@@ -240,45 +256,60 @@ class BlackjackView(PlayerView):
             total = self.total(hand["cards"])
 
             if hand["finished"]:
-                status = str(hand["result"] or "COMPLETE").upper()
+                status = str(
+                    hand["result"] or "COMPLETE"
+                ).upper()
             elif active:
-                status = "YOUR TURN"
+                status = "🟢 YOUR TURN"
             else:
-                status = "WAITING"
+                status = "▫️ WAITING"
 
             embed.add_field(
-                name=f"{'🟢' if active else '▫️'} HAND {index + 1} · {total}",
-                value=f"{status} · {money(hand['bet'])} Credits",
-                inline=False,
+                name=f"🂡 HAND {index + 1} · {total}",
+                value=(
+                    f"**Status:** {status}\n"
+                    f"**Wager:** {money(hand['bet'])}"
+                ),
+                inline=True,
             )
 
         if self.insurance_bet:
             embed.add_field(
-                name="INSURANCE",
+                name="🛡️ INSURANCE",
                 value=money(self.insurance_bet),
-                inline=True,
-            )
-
-        if self.streak_id:
-            embed.add_field(
-                name="🔥 STREAK",
-                value="Active",
                 inline=True,
             )
 
         if result:
             compact_result = result
 
-            if len(compact_result) > 700:
-                compact_result = compact_result[:697] + "..."
+            if len(compact_result) > 900:
+                compact_result = compact_result[:897] + "..."
 
             embed.add_field(
-                name="ROUND RESULT",
+                name="📊 ROUND RESULTS",
                 value=compact_result,
                 inline=False,
             )
 
-        embed.set_footer(text="ONYX CASINO")
+        if self.finished:
+            if all(
+                hand["result"] == "Push"
+                for hand in self.hands
+            ):
+                embed.color = ONYX_TEAL
+            elif any(
+                hand["result"] in ("Win", "Natural Blackjack")
+                for hand in self.hands
+            ):
+                embed.color = ONYX_GREEN
+            else:
+                embed.color = ONYX_RED
+
+        embed.set_footer(
+            text="ONYX CASINO  •  BLACKJACK"
+        )
+
         return embed
 
     def table_file(self, reveal=False, result=""):
@@ -517,6 +548,7 @@ class BlackjackView(PlayerView):
         streak_return = int(
             hand["streak_bet"] * multiplier
         )
+
         wallet_return = int(
             hand["wallet_bet"] * multiplier
         )
@@ -598,7 +630,21 @@ class BlackjackView(PlayerView):
 
             await self.settle_insurance()
 
-            if dealer_plays:
+            # Dealer only draws when at least one player hand
+            # is still eligible to compete.
+            live_hands = [
+                hand for hand in self.hands
+                if (
+                    not hand["surrendered"]
+                    and self.total(hand["cards"]) <= 21
+                )
+            ]
+
+            if (
+                dealer_plays
+                and live_hands
+                and not self.dealer_blackjack
+            ):
                 while self.total(self.dealer) < 17:
                     self.dealer.append(self.draw_card())
 
@@ -637,15 +683,18 @@ class BlackjackView(PlayerView):
                 if self.dealer_blackjack:
                     hand["result"] = "Dealer Blackjack"
                     self.calculate_hand_return(hand, 0)
+
                 elif (
                     dealer_total > 21
                     or player_total > dealer_total
                 ):
                     hand["result"] = "Win"
                     self.calculate_hand_return(hand, 2)
+
                 elif player_total == dealer_total:
                     hand["result"] = "Push"
                     self.calculate_hand_return(hand, 1)
+
                 else:
                     hand["result"] = "Loss"
                     self.calculate_hand_return(hand, 0)
@@ -693,6 +742,7 @@ class BlackjackView(PlayerView):
                     outcome = "push"
                 else:
                     outcome = "loss"
+
             else:
                 total_wager = sum(
                     hand["bet"]
