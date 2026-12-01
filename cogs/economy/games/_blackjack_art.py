@@ -16,6 +16,10 @@ FELT_LIGHT = (39, 130, 78)
 
 GOLD = (222, 177, 65)
 GOLD_LIGHT = (255, 220, 125)
+GOLD_DARK = (115, 79, 35)
+
+TEAL = (30, 218, 195)
+
 WHITE = (255, 255, 245)
 RED = (195, 35, 43)
 BLACK = (24, 27, 27)
@@ -50,7 +54,6 @@ FONT_LABEL = load_font(24, True)
 FONT_TOTAL = load_font(34, True)
 FONT_RANK = load_font(29, True)
 FONT_SUIT = load_font(32, True)
-FONT_CENTER_SUIT = load_font(76, True)
 FONT_SMALL = load_font(17, True)
 
 
@@ -98,7 +101,6 @@ def create_background():
 
     draw = ImageDraw.Draw(image)
 
-    # Subtle felt shading along the edges.
     draw.rectangle(
         (0, 0, WIDTH, 9),
         fill=(15, 75, 46),
@@ -109,7 +111,6 @@ def create_background():
         fill=(12, 73, 44),
     )
 
-    # Fine decorative edge lines.
     draw.line(
         (0, 12, WIDTH, 12),
         fill=(78, 151, 94),
@@ -140,7 +141,6 @@ def draw_brand(draw, wager, streak):
         fill=(218, 229, 211),
     )
 
-    # Wager badge.
     rounded(
         draw,
         (WIDTH - 270, 23, WIDTH - 35, 68),
@@ -157,11 +157,9 @@ def draw_brand(draw, wager, streak):
         fill=GOLD_LIGHT,
     )
 
-    wager_text = f"{int(wager):,} CREDITS"
-
     draw.text(
         (WIDTH - 190, 34),
-        wager_text,
+        f"{int(wager):,} CREDITS",
         font=FONT_SMALL,
         fill=WHITE,
     )
@@ -169,7 +167,7 @@ def draw_brand(draw, wager, streak):
     if streak:
         draw.text(
             (WIDTH // 2 - 65, 28),
-            "🔥 STREAK ROUND",
+            "STREAK ROUND",
             font=FONT_SMALL,
             fill=GOLD_LIGHT,
         )
@@ -179,7 +177,6 @@ def draw_banner(draw):
     top = 285
     bottom = 392
 
-    # Gold backing.
     draw.polygon(
         [
             (0, top),
@@ -192,7 +189,6 @@ def draw_banner(draw):
         fill=GOLD,
     )
 
-    # Green banner.
     draw.polygon(
         [
             (0, top + 7),
@@ -228,7 +224,6 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
     width = int(116 * scale)
     height = int(162 * scale)
 
-    # Shadow.
     rounded(
         draw,
         (
@@ -313,7 +308,6 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
         True,
     )
 
-    # Upper-left rank and suit.
     draw.text(
         (x + 9 * scale, y + 5 * scale),
         str(rank),
@@ -328,7 +322,6 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
         fill=color,
     )
 
-    # Center suit.
     box = draw.textbbox(
         (0, 0),
         suit,
@@ -348,7 +341,6 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
         fill=color,
     )
 
-    # Lower-right rank.
     draw.text(
         (
             x + width - 34 * scale,
@@ -377,6 +369,7 @@ def draw_cards(draw, cards, y, scale=1.0, hide_second=False):
     gap = int(15 * scale)
 
     step = card_width + gap
+
     total_width = (
         len(cards) * card_width
         + max(0, len(cards) - 1) * gap
@@ -397,6 +390,7 @@ def draw_cards(draw, cards, y, scale=1.0, hide_second=False):
 
 def hand_total(cards):
     total = sum(card[1] for card in cards)
+
     aces = sum(
         1 for card in cards
         if card[0] == "A"
@@ -452,9 +446,14 @@ def draw_player(draw, hands, active_hand, result):
     if count == 1:
         centers = [WIDTH // 2]
         scale = 0.90
+
     elif count == 2:
-        centers = [WIDTH // 4, WIDTH * 3 // 4]
+        centers = [
+            WIDTH // 4,
+            WIDTH * 3 // 4,
+        ]
         scale = 0.68
+
     else:
         centers = [
             WIDTH // 4,
@@ -468,6 +467,7 @@ def draw_player(draw, hands, active_hand, result):
         center_x = centers[index]
 
         cards = hand.get("cards", [])
+
         total = hand.get(
             "total",
             hand_total(cards),
@@ -479,14 +479,32 @@ def draw_player(draw, hands, active_hand, result):
             and not result
         )
 
-        # Player label.
         label = (
             "PLAYER"
             if count == 1
             else f"PLAYER HAND {index + 1}"
         )
 
-        label_x = center_x - 230 if count > 1 else 65
+        label_x = (
+            center_x - 230
+            if count > 1
+            else 65
+        )
+
+        if active:
+            rounded(
+                draw,
+                (
+                    label_x - 9,
+                    400,
+                    label_x + 175,
+                    435,
+                ),
+                9,
+                (8, 77, 48),
+                outline=GOLD,
+                width=2,
+            )
 
         draw.text(
             (label_x, 405),
@@ -509,35 +527,8 @@ def draw_player(draw, hands, active_hand, result):
             fill=GOLD_LIGHT if active else WHITE,
         )
 
-        # Active-hand indicator.
-        if active:
-            rounded(
-                draw,
-                (
-                    label_x - 9,
-                    400,
-                    label_x + 160,
-                    432,
-                ),
-                9,
-                (8, 77, 48),
-                outline=GOLD,
-                width=1,
-            )
+        cards_y = 445
 
-            draw.text(
-                (label_x, 405),
-                label,
-                font=FONT_LABEL,
-                fill=GOLD_LIGHT,
-            )
-
-        if count <= 2:
-            cards_y = 445
-        else:
-            cards_y = 455 + (index // 2) * 5
-
-        # Center each hand's cards.
         original_width = (
             len(cards) * int(116 * scale)
             + max(0, len(cards) - 1) * int(15 * scale)
@@ -570,13 +561,11 @@ def draw_player(draw, hands, active_hand, result):
                 else (255, 140, 145)
             )
 
-            status_text = str(status).upper()
-
             center_text(
                 draw,
                 center_x,
                 600,
-                status_text,
+                str(status).upper(),
                 FONT_SMALL,
                 status_color,
             )
