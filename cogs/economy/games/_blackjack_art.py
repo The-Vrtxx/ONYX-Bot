@@ -1,5 +1,5 @@
 
-"""ONYX Casino Blackjack — enlarged classic casino card layout."""
+"""ONYX Casino — large, clean single-player Blackjack table."""
 
 from io import BytesIO
 
@@ -7,16 +7,17 @@ import discord
 from PIL import Image, ImageDraw, ImageFont
 
 
-WIDTH = 1200
+WIDTH = 1000
 HEIGHT = 760
 
-FELT = (24, 111, 65)
-FELT_LIGHT = (39, 130, 78)
+FELT_TOP = (48, 137, 83)
+FELT_BOTTOM = (24, 104, 61)
 
 GOLD = (222, 177, 65)
-GOLD_LIGHT = (255, 220, 125)
-TEAL = (30, 218, 195)
+GOLD_LIGHT = (255, 224, 139)
+GOLD_DARK = (126, 91, 39)
 
+TEAL = (30, 218, 195)
 WHITE = (255, 255, 245)
 RED = (195, 35, 43)
 BLACK = (24, 27, 27)
@@ -44,22 +45,22 @@ def load_font(size, bold=False):
     return ImageFont.load_default()
 
 
-FONT_BRAND = load_font(30, True)
-FONT_TITLE = load_font(42, True)
-FONT_SUBTITLE = load_font(24, True)
-FONT_LABEL = load_font(27, True)
-FONT_TOTAL = load_font(38, True)
-FONT_SMALL = load_font(19, True)
+FONT_BRAND = load_font(27, True)
+FONT_SMALL = load_font(17, True)
+FONT_LABEL = load_font(25, True)
+FONT_TITLE = load_font(39, True)
+FONT_SUBTITLE = load_font(22, True)
+FONT_TOTAL = load_font(35, True)
 
 
-def text_width(draw, text, font):
+def measure(draw, text, font):
     box = draw.textbbox((0, 0), str(text), font=font)
     return box[2] - box[0]
 
 
-def center_text(draw, x, y, text, font, color):
+def centered(draw, x, y, text, font, color):
     draw.text(
-        (x - text_width(draw, text, font) / 2, y),
+        (x - measure(draw, text, font) / 2, y),
         str(text),
         font=font,
         fill=color,
@@ -85,8 +86,8 @@ def create_background():
 
         color = tuple(
             int(
-                FELT_LIGHT[i] * (1 - ratio)
-                + FELT[i] * ratio
+                FELT_TOP[i] * (1 - ratio)
+                + FELT_BOTTOM[i] * ratio
             )
             for i in range(3)
         )
@@ -96,25 +97,26 @@ def create_background():
 
     draw = ImageDraw.Draw(image)
 
+    # Thin casino table borders.
     draw.rectangle(
-        (0, 0, WIDTH, 9),
+        (0, 0, WIDTH, 7),
         fill=(15, 75, 46),
     )
 
+    draw.line(
+        (0, 10, WIDTH, 10),
+        fill=(90, 164, 106),
+        width=2,
+    )
+
     draw.rectangle(
-        (0, HEIGHT - 9, WIDTH, HEIGHT),
+        (0, HEIGHT - 7, WIDTH, HEIGHT),
         fill=(12, 73, 44),
     )
 
     draw.line(
-        (0, 12, WIDTH, 12),
-        fill=(78, 151, 94),
-        width=2,
-    )
-
-    draw.line(
-        (0, HEIGHT - 13, WIDTH, HEIGHT - 13),
-        fill=(78, 151, 94),
+        (0, HEIGHT - 11, WIDTH, HEIGHT - 11),
+        fill=(90, 164, 106),
         width=2,
     )
 
@@ -122,45 +124,56 @@ def create_background():
 
 
 def draw_brand(draw, wager, streak):
+    # Safe left margin.
     draw.text(
-        (65, 24),
+        (90, 25),
         "ONYX",
         font=FONT_BRAND,
         fill=WHITE,
     )
 
     draw.text(
-        (151, 31),
+        (177, 33),
         "CASINO",
         font=FONT_SMALL,
-        fill=(218, 229, 211),
+        fill=(225, 238, 220),
     )
 
+    # Safe right margin.
     rounded(
         draw,
-        (WIDTH - 300, 23, WIDTH - 35, 72),
-        18,
+        (735, 20, 910, 65),
+        17,
         (8, 69, 47),
         outline=(40, 153, 113),
         width=2,
     )
 
     draw.text(
-        (WIDTH - 278, 37),
+        (752, 34),
         "BET",
         font=FONT_SMALL,
         fill=GOLD_LIGHT,
     )
 
+    wager_text = f"{int(wager):,}"
+
     draw.text(
-        (WIDTH - 210, 35),
-        f"{int(wager):,} CREDITS",
+        (800, 33),
+        wager_text,
         font=FONT_SMALL,
         fill=WHITE,
     )
 
+    draw.text(
+        (855, 34),
+        "CR",
+        font=FONT_SMALL,
+        fill=GOLD_LIGHT,
+    )
+
     if streak:
-        center_text(
+        centered(
             draw,
             WIDTH // 2,
             32,
@@ -171,47 +184,49 @@ def draw_brand(draw, wager, streak):
 
 
 def draw_banner(draw):
-    top = 330
-    bottom = 442
+    top = 345
+    bottom = 445
     middle = (top + bottom) // 2
 
+    # Gold backing.
     draw.polygon(
         [
             (0, top),
             (WIDTH, top),
-            (WIDTH - 38, middle),
+            (WIDTH - 30, middle),
             (WIDTH, bottom),
             (0, bottom),
-            (38, middle),
+            (30, middle),
         ],
         fill=GOLD,
     )
 
+    # Green center.
     draw.polygon(
         [
             (0, top + 7),
             (WIDTH, top + 7),
-            (WIDTH - 29, middle),
+            (WIDTH - 23, middle),
             (WIDTH, bottom - 7),
             (0, bottom - 7),
-            (29, middle),
+            (23, middle),
         ],
         fill=(13, 83, 49),
     )
 
-    center_text(
+    centered(
         draw,
         WIDTH // 2,
-        top + 17,
+        top + 12,
         "BLACKJACK PAYS 3 TO 2",
         FONT_TITLE,
         GOLD_LIGHT,
     )
 
-    center_text(
+    centered(
         draw,
         WIDTH // 2,
-        top + 69,
+        top + 61,
         "DEALER MUST STAND ON 17",
         FONT_SUBTITLE,
         WHITE,
@@ -222,16 +237,17 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
     width = int(116 * scale)
     height = int(162 * scale)
 
+    # Shadow.
     rounded(
         draw,
         (
-            x + 6,
-            y + 7,
-            x + width + 6,
-            y + height + 7,
+            x + 5,
+            y + 6,
+            x + width + 5,
+            y + height + 6,
         ),
         9,
-        (10, 49, 29),
+        (12, 54, 31),
     )
 
     if hidden:
@@ -258,7 +274,7 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
             width=2,
         )
 
-        center_text(
+        centered(
             draw,
             x + width // 2,
             y + height // 2 - 25,
@@ -267,7 +283,7 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
             GOLD_LIGHT,
         )
 
-        center_text(
+        centered(
             draw,
             x + width // 2,
             y + height // 2 + 15,
@@ -279,6 +295,7 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
         return width, height
 
     rank, _value, suit = card
+
     color = RED if suit in ("♥", "♦") else BLACK
 
     rounded(
@@ -291,37 +308,37 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
     )
 
     rank_font = load_font(
-        max(20, int(30 * scale)),
+        max(18, int(27 * scale)),
         True,
     )
 
     suit_font = load_font(
-        max(21, int(34 * scale)),
+        max(19, int(30 * scale)),
         True,
     )
 
     center_suit_font = load_font(
-        max(42, int(80 * scale)),
+        max(38, int(76 * scale)),
         True,
     )
 
-    # Upper-left rank.
+    # Top-left rank.
     draw.text(
-        (x + 10 * scale, y + 7 * scale),
+        (x + 9 * scale, y + 5 * scale),
         str(rank),
         font=rank_font,
         fill=color,
     )
 
-    # Upper-left suit.
+    # Top-left suit.
     draw.text(
-        (x + 11 * scale, y + 38 * scale),
+        (x + 10 * scale, y + 34 * scale),
         suit,
         font=suit_font,
         fill=color,
     )
 
-    # Large center suit.
+    # Center suit.
     box = draw.textbbox(
         (0, 0),
         suit,
@@ -341,11 +358,11 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
         fill=color,
     )
 
-    # Lower-right rank and suit.
+    # Bottom-right rank and suit.
     draw.text(
         (
-            x + width - 36 * scale,
-            y + height - 45 * scale,
+            x + width - 33 * scale,
+            y + height - 41 * scale,
         ),
         str(rank),
         font=rank_font,
@@ -354,8 +371,8 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
 
     draw.text(
         (
-            x + width - 31 * scale,
-            y + height - 25 * scale,
+            x + width - 29 * scale,
+            y + height - 22 * scale,
         ),
         suit,
         font=suit_font,
@@ -365,9 +382,43 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
     return width, height
 
 
-def draw_cards(draw, cards, y, scale=1.0, hide_second=False):
+def calculate_card_scale(cards, maximum_width, preferred=1.25):
+    if not cards:
+        return preferred
+
+    gap_base = 15
+    card_base = 116
+
+    available = (
+        maximum_width
+        - max(0, len(cards) - 1) * gap_base * preferred
+    )
+
+    scale_for_width = available / (len(cards) * card_base)
+
+    return max(
+        0.48,
+        min(preferred, scale_for_width),
+    )
+
+
+def draw_card_row(
+    draw,
+    cards,
+    y,
+    preferred_scale=1.25,
+    hide_second=False,
+    center_x=None,
+    maximum_width=820,
+):
     if not cards:
         return
+
+    scale = calculate_card_scale(
+        cards,
+        maximum_width,
+        preferred_scale,
+    )
 
     card_width = int(116 * scale)
     gap = int(15 * scale)
@@ -378,7 +429,10 @@ def draw_cards(draw, cards, y, scale=1.0, hide_second=False):
         + max(0, len(cards) - 1) * gap
     )
 
-    start_x = (WIDTH - total_width) // 2
+    if center_x is None:
+        center_x = WIDTH // 2
+
+    start_x = int(center_x - total_width / 2)
 
     for index, card in enumerate(cards):
         draw_card(
@@ -389,6 +443,8 @@ def draw_cards(draw, cards, y, scale=1.0, hide_second=False):
             scale=scale,
             hidden=hide_second and index == 1,
         )
+
+    return scale
 
 
 def hand_total(cards):
@@ -408,7 +464,7 @@ def hand_total(cards):
 
 def draw_dealer(draw, dealer, reveal):
     draw.text(
-        (65, 100),
+        (90, 95),
         "DEALER",
         font=FONT_LABEL,
         fill=WHITE,
@@ -422,53 +478,50 @@ def draw_dealer(draw, dealer, reveal):
 
     draw.text(
         (
-            WIDTH - 100 - text_width(
-                draw,
-                total,
-                FONT_TOTAL,
-            ),
-            95,
+            910 - measure(draw, total, FONT_TOTAL),
+            91,
         ),
         total,
         font=FONT_TOTAL,
         fill=GOLD_LIGHT,
     )
 
-    # Larger dealer cards.
-    draw_cards(
+    draw_card_row(
         draw,
         dealer,
         y=145,
-        scale=1.12,
+        preferred_scale=1.25,
         hide_second=not reveal,
+        center_x=WIDTH // 2,
+        maximum_width=800,
     )
 
 
 def draw_player(draw, hands, active_hand, result):
-    count = max(1, len(hands))
+    if not hands:
+        return
+
+    count = min(len(hands), 4)
 
     if count == 1:
         centers = [WIDTH // 2]
-        scale = 1.12
+        label_positions = [90]
+        card_scale = 1.25
 
     elif count == 2:
-        centers = [
-            WIDTH // 4,
-            WIDTH * 3 // 4,
-        ]
-        scale = 0.76
+        centers = [275, 725]
+        label_positions = [90, 545]
+        card_scale = 0.77
 
     else:
-        centers = [
-            WIDTH // 4,
-            WIDTH * 3 // 4,
-            WIDTH // 4,
-            WIDTH * 3 // 4,
-        ]
-        scale = 0.49
+        centers = [275, 725, 275, 725]
+        label_positions = [90, 545, 90, 545]
+        card_scale = 0.55
 
     for index, hand in enumerate(hands[:4]):
         center_x = centers[index]
+        label_x = label_positions[index]
+
         cards = hand.get("cards", [])
 
         total = hand.get(
@@ -488,22 +541,15 @@ def draw_player(draw, hands, active_hand, result):
             else f"PLAYER HAND {index + 1}"
         )
 
-        label_x = (
-            center_x - 230
-            if count > 1
-            else 65
-        )
-
-        label_y = 478 if count <= 2 else 465
-
+        # Player heading.
         if active:
             rounded(
                 draw,
                 (
-                    label_x - 9,
-                    label_y - 5,
-                    label_x + 185,
-                    label_y + 34,
+                    label_x - 8,
+                    485,
+                    label_x + 175,
+                    524,
                 ),
                 9,
                 (8, 77, 48),
@@ -512,7 +558,7 @@ def draw_player(draw, hands, active_hand, result):
             )
 
         draw.text(
-            (label_x, label_y),
+            (label_x, 490),
             label,
             font=FONT_LABEL,
             fill=GOLD_LIGHT if active else WHITE,
@@ -522,37 +568,23 @@ def draw_player(draw, hands, active_hand, result):
 
         draw.text(
             (
-                center_x + 190
-                if count == 1
-                else center_x + 140,
-                label_y - 5,
+                850 - measure(draw, total_text, FONT_TOTAL),
+                487,
             ),
             total_text,
             font=FONT_TOTAL,
             fill=GOLD_LIGHT if active else WHITE,
         )
 
-        cards_y = 525 if count <= 2 else 510 + (index // 2) * 112
-
-        card_width = int(116 * scale)
-        gap = int(15 * scale)
-        step = card_width + gap
-
-        total_width = (
-            len(cards) * card_width
-            + max(0, len(cards) - 1) * gap
+        # Larger player cards.
+        scale = draw_card_row(
+            draw,
+            cards,
+            y=535,
+            preferred_scale=card_scale,
+            center_x=center_x,
+            maximum_width=800 if count == 1 else 400,
         )
-
-        start_x = center_x - total_width // 2
-
-        for card_index, card in enumerate(cards):
-            draw_card(
-                draw,
-                start_x + card_index * step,
-                cards_y,
-                card,
-                scale=scale,
-            )
 
         status = hand.get("result")
 
@@ -582,13 +614,10 @@ def draw_player(draw, hands, active_hand, result):
             status_color = WHITE
 
         if status_text:
-            status_y = (
-                735
-                if count == 1
-                else cards_y + int(162 * scale) + 12
-            )
+            card_height = int(162 * (scale or card_scale))
+            status_y = min(HEIGHT - 36, 535 + card_height + 9)
 
-            center_text(
+            centered(
                 draw,
                 center_x,
                 status_y,
@@ -596,17 +625,6 @@ def draw_player(draw, hands, active_hand, result):
                 FONT_SMALL,
                 status_color,
             )
-
-
-def draw_footer(draw):
-    center_text(
-        draw,
-        WIDTH // 2,
-        HEIGHT - 27,
-        "ONYX CASINO",
-        FONT_SMALL,
-        (205, 221, 202),
-    )
 
 
 def render_blackjack_table(
@@ -618,7 +636,7 @@ def render_blackjack_table(
     result="",
     streak=False,
 ):
-    """Render the enlarged ONYX single-player Blackjack table."""
+    """Render the ONYX single-player Blackjack table."""
 
     image = create_background()
     draw = ImageDraw.Draw(image)
@@ -643,8 +661,6 @@ def render_blackjack_table(
         active_hand,
         result,
     )
-
-    draw_footer(draw)
 
     output = BytesIO()
 
