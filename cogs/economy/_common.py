@@ -1,4 +1,3 @@
-
 """Shared utilities for the ONYX global economy and arcade games."""
 
 import uuid
@@ -57,7 +56,13 @@ async def balance_line(bot, user_id):
 
 
 async def place_wager(bot, user_id, amount, source):
-    """Validate and deduct a normal or additional arcade wager."""
+    """Validate and deduct an arcade wager using website Arcade Controls.
+
+    The legacy onyx_economy_settings min_bet/max_bet columns are
+    intentionally not applied here. Those old defaults (10–100,000)
+    were silently overriding the newer website-controlled Arcade limits.
+    The global economy enabled flag is still respected.
+    """
 
     try:
         amount = int(amount)
@@ -120,8 +125,10 @@ async def place_wager(bot, user_id, amount, source):
 
     async with bot.db.pool.acquire() as conn:
         async with conn.transaction():
+            # Keep the legacy economy master switch, but do not apply its
+            # obsolete min_bet/max_bet columns to arcade wagers.
             settings = await conn.fetchrow("""
-                SELECT min_bet, max_bet, enabled
+                SELECT enabled
                 FROM onyx_economy_settings
                 WHERE id=1
             """)
@@ -132,25 +139,8 @@ async def place_wager(bot, user_id, amount, source):
                     "error": "The ONYX economy is disabled.",
                 }
 
-            minimum = max(
-                int(settings["min_bet"]),
-                int(validation["config"]["minimum_wager"]),
-            )
-
-            maximum = min(
-                int(settings["max_bet"]),
-                int(validation["config"]["maximum_wager"]),
-            )
-
-            if amount < minimum or amount > maximum:
-                return {
-                    "ok": False,
-                    "error": (
-                        f"Bets must be between {minimum:,} and "
-                        f"{maximum:,} Credits."
-                    ),
-                }
-
+            # validate_wager() has already enforced the live website
+            # minimum_wager and maximum_wager values.
             return await spend_credits(
                 conn,
                 user_id,
