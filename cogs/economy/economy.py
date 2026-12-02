@@ -889,7 +889,7 @@ class Economy(commands.Cog):
         player = [draw(), draw()]
         dealer = [draw(), draw()]
 
-        view = BlackjackView(
+                view = BlackjackView(
             self.bot,
             ctx.author.id,
             amount,
@@ -898,6 +898,8 @@ class Economy(commands.Cog):
             dealer,
             result_handler=self.arcade.result_handler,
         )
+
+        await view.load_rules()
 
         player_total = view.total(player)
         dealer_showing_ace = dealer[0][0] == "A"
@@ -951,7 +953,9 @@ class Economy(commands.Cog):
                     ),
                 )
 
-            natural_payout = int(amount * 2.5)
+                        natural_payout = int(
+                amount * view.rules["natural_blackjack_return"]
+            )
 
             created = await create_streak(
                 self.bot,
