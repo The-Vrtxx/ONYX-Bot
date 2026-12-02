@@ -1,10 +1,9 @@
 """ONYX Arcade runtime controls.
 
-Step 1 configuration foundation:
-- Backward-compatible global settings.
-- Independent per-game settings.
-- Crash is permanently excluded from streaks.
-- No player/economy tables are modified.
+Step 2:
+- Enforces per-game enable switches and wager limits.
+- Provides per-game payout limits to shared settlement code.
+- Preserves legacy settings and existing player data.
 """
 import json
 
@@ -36,7 +35,6 @@ DEFAULT_CONFIG = {
         "dice": True, "betflip": True, "mines": True,
         "roulette": True, "crash": False,
     },
-    # Legacy global controls retained for older website clients and callers.
     "minimum_wager": 1,
     "maximum_wager": 1_000_000,
     "maximum_payout": 2_000_000,
@@ -85,7 +83,7 @@ def normalize_config(raw):
             if isinstance(old_streaks.get(name), bool):
                 result["streak_games"][name] = old_streaks[name]
 
-    # Convert existing global wager values into defaults for each game.
+    # Migrate the previous global limits into each game's starting values.
     legacy_limits = {
         "minimum_wager": result["minimum_wager"],
         "maximum_wager": result["maximum_wager"],
@@ -94,7 +92,6 @@ def normalize_config(raw):
     for name in GAME_NAMES:
         result["game_settings"][name].update(legacy_limits)
 
-    # Merge per-game settings over migrated legacy defaults.
     saved_per_game = stored.get("game_settings", {})
     if isinstance(saved_per_game, dict):
         for name in GAME_NAMES:
@@ -102,15 +99,17 @@ def normalize_config(raw):
             if not isinstance(saved, dict):
                 continue
             target = result["game_settings"][name]
-            for key in ("enabled", "minimum_wager", "maximum_wager",
-                        "maximum_payout", "cooldown_seconds"):
+            for key in (
+                "enabled", "minimum_wager", "maximum_wager",
+                "maximum_payout", "cooldown_seconds",
+            ):
                 if key in saved:
                     target[key] = saved[key]
             for key in ("rules", "odds"):
                 if isinstance(saved.get(key), dict):
                     target[key] = dict(saved[key])
 
-    # The legacy games toggle and new per-game toggle must both allow play.
+    # Keep the old games toggle compatible with the new per-game switch.
     for name in GAME_NAMES:
         result["game_settings"][name]["enabled"] = bool(
             result["games"][name]
@@ -123,7 +122,7 @@ def normalize_config(raw):
 
 
 async def ensure_arcade_control_tables(pool):
-    """Ensure the shared owner-controlled arcade settings table exists."""
+    """Ensure the existing shared owner-controlled settings table exists."""
     async with pool.acquire() as conn:
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS onyx_arcade_control (
@@ -188,7 +187,7 @@ async def streak_game_is_enabled(bot, game):
 
 
 async def validate_wager(bot, amount, game=None):
-    """Validate wager against per-game limits, falling back to legacy limits."""
+    """Validate a wager against the selected game's live controls."""
     try:
         if isinstance(amount, bool):
             raise ValueError
@@ -201,22 +200,46 @@ async def validate_wager(bot, amount, game=None):
         return {"ok": False, "error": "The ONYX Arcade is currently disabled."}
 
     if game is None:
-        # Compatibility path for callers not yet passing a game name.
         minimum = int(config["minimum_wager"])
         maximum = int(config["maximum_wager"])
+        label = "Arcade"
     else:
         name = str(game).casefold()
         settings = config["game_settings"].get(name)
         if not settings or not settings.get("enabled", False):
-            return {"ok": False, "error": f"ONYX {name.title()} is currently disabled."}
+            return {
+                "ok": False,
+                "error": f"ONYX {name.title()} is currently disabled.",
+            }
         minimum = int(settings["minimum_wager"])
         maximum = int(settings["maximum_wager"])
+        label = name.title()
 
-    if amount < minimum or amount > maximum:
-        label = f"{game.title()} " if game else "Arcade "
+    if minimum < 1 or maximum < minimum:
         return {
             "ok": False,
-            "error": f"{label}wagers must be between {minimum:,} and {maximum:,} Credits.",
+            "error": f"{label} wager limits are misconfigured. Contact an ONYX administrator.",
+        }
+
+    if amount < minimum or amount > maximum:
+        return {
+            "ok": False,
+            "error": (
+                f"{label} wagers must be between "
+                f"{minimum:,} and {maximum:,} Credits."
+            ),
         }
 
     return {"ok": True, "amount": amount, "config": config}
+
+
+async def get_game_maximum_payout(bot, game):
+    """Return the configured payout ceiling for a specific game."""
+    name = str(game).casefold()
+    if name not in GAME_NAMES:
+        return int((await get_arcade_config(bot))["maximum_payout"])
+    config = await get_arcade_config(bot)
+    settings = config["game_settings"].get(name, {})
+    return max(0, int(settings.get(
+        "maximum_payout", config["maximum_payout"]
+    )))
