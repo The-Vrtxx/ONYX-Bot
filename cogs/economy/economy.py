@@ -888,8 +888,7 @@ class Economy(commands.Cog):
         draw = BlackjackView.draw
         player = [draw(), draw()]
         dealer = [draw(), draw()]
-
-                view = BlackjackView(
+       view = BlackjackView(
             self.bot,
             ctx.author.id,
             amount,
@@ -953,7 +952,7 @@ class Economy(commands.Cog):
                     ),
                 )
 
-                        natural_payout = int(
+            natural_payout = int(
                 amount * view.rules["natural_blackjack_return"]
             )
 
