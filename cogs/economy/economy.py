@@ -888,7 +888,7 @@ class Economy(commands.Cog):
         draw = BlackjackView.draw
         player = [draw(), draw()]
         dealer = [draw(), draw()]
-       view = BlackjackView(
+        view = BlackjackView(
             self.bot,
             ctx.author.id,
             amount,
