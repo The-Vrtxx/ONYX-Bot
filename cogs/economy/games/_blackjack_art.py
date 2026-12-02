@@ -1,5 +1,5 @@
 
-"""ONYX Casino Blackjack — refined, mobile-safe playing card renderer."""
+"""ONYX Casino Blackjack — responsive split-hand table renderer."""
 
 from io import BytesIO
 
@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 WIDTH = 1000
-HEIGHT = 780
+HEIGHT = 860
 
 FELT_TOP = (48, 137, 83)
 FELT_BOTTOM = (24, 104, 61)
@@ -134,7 +134,6 @@ def create_background():
 
 
 def draw_brand(draw, wager, streak):
-    # Keep branding away from mobile crop edges.
     draw.text(
         (SAFE_LEFT, 25),
         "ONYX",
@@ -232,23 +231,27 @@ def draw_banner(draw):
 
 
 def draw_card_corners(draw, x, y, width, height, rank, suit, scale, color):
-    """Draw one corner design and rotate its copy for the opposite corner."""
-
-    inset = max(6, int(10 * scale))
+    inset = max(3, int(10 * scale))
 
     rank_font = load_font(
-        max(13, int(27 * scale)),
+        max(9, int(27 * scale)),
         True,
     )
 
     suit_font = load_font(
-        max(13, int(29 * scale)),
+        max(9, int(29 * scale)),
         True,
     )
 
-    # Wide enough for 10, J, Q, K and A.
-    corner_width = max(38, int(48 * scale))
-    corner_height = max(55, int(75 * scale))
+    corner_width = min(
+        width - 4,
+        max(14, int(48 * scale)),
+    )
+
+    corner_height = min(
+        height - 4,
+        max(22, int(75 * scale)),
+    )
 
     corner = Image.new(
         "RGBA",
@@ -258,7 +261,6 @@ def draw_card_corners(draw, x, y, width, height, rank, suit, scale, color):
 
     corner_draw = ImageDraw.Draw(corner)
 
-    # Top-left rank.
     corner_draw.text(
         (0, 0),
         str(rank),
@@ -274,7 +276,6 @@ def draw_card_corners(draw, x, y, width, height, rank, suit, scale, color):
 
     rank_height = rank_box[3] - rank_box[1]
 
-    # Top-left suit.
     corner_draw.text(
         (
             1,
@@ -285,14 +286,12 @@ def draw_card_corners(draw, x, y, width, height, rank, suit, scale, color):
         fill=color,
     )
 
-    # Paste the top-left corner with transparency.
     draw._image.paste(
         corner,
         (x + inset, y + inset),
         corner,
     )
 
-    # Rotate the exact same corner 180 degrees.
     bottom_corner = corner.rotate(
         180,
         expand=False,
@@ -309,21 +308,17 @@ def draw_card_corners(draw, x, y, width, height, rank, suit, scale, color):
 
 
 def draw_card(draw, x, y, card, scale=1.0, hidden=False):
-    """Draw a card with matching, mirrored corner markings."""
-
     width = max(1, int(116 * scale))
     height = max(1, int(162 * scale))
+    radius = max(3, int(9 * scale))
 
-    radius = max(4, int(9 * scale))
-
-    # Card shadow.
     rounded(
         draw,
         (
-            x + max(2, int(5 * scale)),
-            y + max(2, int(6 * scale)),
-            x + width + max(2, int(5 * scale)),
-            y + height + max(2, int(6 * scale)),
+            x + max(1, int(5 * scale)),
+            y + max(1, int(6 * scale)),
+            x + width + max(1, int(5 * scale)),
+            y + height + max(1, int(6 * scale)),
         ),
         radius,
         (12, 54, 31),
@@ -339,7 +334,7 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
             width=max(1, int(3 * scale)),
         )
 
-        inset = max(6, int(9 * scale))
+        inset = max(3, int(9 * scale))
 
         rounded(
             draw,
@@ -349,7 +344,7 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
                 x + width - inset,
                 y + height - inset,
             ),
-            max(3, int(6 * scale)),
+            max(2, int(6 * scale)),
             (17, 79, 61),
             outline=(44, 175, 140),
             width=max(1, int(2 * scale)),
@@ -360,7 +355,7 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
             x + width // 2,
             y + height // 2 - int(25 * scale),
             "ONYX",
-            load_font(max(14, int(25 * scale)), True),
+            load_font(max(10, int(25 * scale)), True),
             GOLD_LIGHT,
         )
 
@@ -369,14 +364,13 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
             x + width // 2,
             y + height // 2 + int(15 * scale),
             "◆",
-            load_font(max(20, int(39 * scale)), True),
+            load_font(max(12, int(39 * scale)), True),
             WHITE,
         )
 
         return width, height
 
     rank, _value, suit = card
-
     color = RED if suit in ("♥", "♦") else BLACK
 
     rounded(
@@ -388,7 +382,6 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
         width=max(1, int(2 * scale)),
     )
 
-    # Matching top-left and rotated bottom-right corners.
     draw_card_corners(
         draw,
         x,
@@ -401,9 +394,8 @@ def draw_card(draw, x, y, card, scale=1.0, hidden=False):
         color,
     )
 
-    # Center suit.
     center_font = load_font(
-        max(30, int(76 * scale)),
+        max(18, int(76 * scale)),
         True,
     )
 
@@ -443,10 +435,12 @@ def calculate_card_scale(cards, maximum_width, preferred=1.25):
         - max(0, len(cards) - 1) * gap_base * preferred
     )
 
-    scale_for_width = available / (len(cards) * 116)
+    scale_for_width = available / (
+        len(cards) * 116
+    )
 
     return max(
-        0.48,
+        0.32,
         min(preferred, scale_for_width),
     )
 
@@ -545,133 +539,249 @@ def draw_dealer(draw, dealer, reveal):
     )
 
 
+def draw_player_hand(
+    draw,
+    hand,
+    index,
+    active_hand,
+    result,
+    center_x,
+    label_x,
+    total_right,
+    label_y,
+    card_y,
+    card_scale,
+    maximum_width,
+):
+    """Draw one independent player hand inside its own panel."""
+
+    cards = hand.get("cards", [])
+
+    total = hand.get(
+        "total",
+        hand_total(cards),
+    )
+
+    active = (
+        index == active_hand
+        and not hand.get("finished", False)
+        and not result
+    )
+
+    count_label = f"PLAYER HAND {index + 1}"
+
+    if len(hand.get("cards", [])) >= 0:
+        label = "PLAYER" if index == -1 else count_label
+    else:
+        label = count_label
+
+    if active:
+        rounded(
+            draw,
+            (
+                label_x - 8,
+                label_y - 5,
+                label_x + 230,
+                label_y + 34,
+            ),
+            9,
+            (8, 77, 48),
+            outline=GOLD,
+            width=2,
+        )
+
+    draw.text(
+        (label_x, label_y),
+        label,
+        font=FONT_LABEL,
+        fill=GOLD_LIGHT if active else WHITE,
+    )
+
+    right_aligned(
+        draw,
+        total_right,
+        label_y - 3,
+        str(total),
+        FONT_TOTAL,
+        GOLD_LIGHT if active else WHITE,
+    )
+
+    scale = draw_card_row(
+        draw,
+        cards,
+        y=card_y,
+        preferred_scale=card_scale,
+        center_x=center_x,
+        maximum_width=maximum_width,
+    )
+
+    status = hand.get("result")
+
+    if status:
+        status_color = (
+            GOLD_LIGHT
+            if status in (
+                "Win",
+                "Natural Blackjack",
+                "Push",
+            )
+            else (255, 140, 145)
+        )
+
+        status_text = str(status).upper()
+
+    elif active:
+        status_text = "YOUR TURN"
+        status_color = TEAL
+
+    elif hand.get("finished"):
+        status_text = "COMPLETE"
+        status_color = WHITE
+
+    else:
+        status_text = ""
+        status_color = WHITE
+
+    if status_text:
+        card_height = int(162 * scale)
+
+        status_y = min(
+            HEIGHT - 30,
+            card_y + card_height + 9,
+        )
+
+        centered(
+            draw,
+            center_x,
+            status_y,
+            status_text,
+            FONT_SMALL,
+            status_color,
+        )
+
+
 def draw_player(draw, hands, active_hand, result):
+    """Render every player hand without overlapping other hands."""
+
     if not hands:
         return
 
-    count = min(len(hands), 4)
+    count = len(hands)
 
+    # ONE HAND: Full-width layout.
     if count == 1:
-        centers = [WIDTH // 2]
-        label_positions = [SAFE_LEFT]
-        card_scale = 1.25
+        hand = hands[0]
 
-    elif count == 2:
-        centers = [275, 725]
-        label_positions = [SAFE_LEFT, 530]
-        card_scale = 0.77
-
-    else:
-        centers = [275, 725, 275, 725]
-        label_positions = [SAFE_LEFT, 530, SAFE_LEFT, 530]
-        card_scale = 0.55
-
-    for index, hand in enumerate(hands[:4]):
-        center_x = centers[index]
-        label_x = label_positions[index]
-
-        cards = hand.get("cards", [])
-
-        total = hand.get(
-            "total",
-            hand_total(cards),
+        draw_player_hand(
+            draw=draw,
+            hand=hand,
+            index=-1,
+            active_hand=active_hand,
+            result=result,
+            center_x=WIDTH // 2,
+            label_x=SAFE_LEFT,
+            total_right=SAFE_RIGHT,
+            label_y=490,
+            card_y=535,
+            card_scale=1.25,
+            maximum_width=730,
         )
 
-        active = (
-            index == active_hand
-            and not hand.get("finished", False)
-            and not result
-        )
+        return
 
-        label = (
-            "PLAYER"
-            if count == 1
-            else f"PLAYER HAND {index + 1}"
-        )
+    # TWO HANDS: Side-by-side layout.
+    if count == 2:
+        positions = [
+            {
+                "center": 275,
+                "label": 65,
+                "right": 475,
+            },
+            {
+                "center": 725,
+                "label": 515,
+                "right": 925,
+            },
+        ]
 
-        if active:
-            rounded(
-                draw,
-                (
-                    label_x - 8,
-                    485,
-                    label_x + 175,
-                    524,
-                ),
-                9,
-                (8, 77, 48),
-                outline=GOLD,
-                width=2,
+        for index, hand in enumerate(hands):
+            pos = positions[index]
+
+            draw_player_hand(
+                draw=draw,
+                hand=hand,
+                index=index,
+                active_hand=active_hand,
+                result=result,
+                center_x=pos["center"],
+                label_x=pos["label"],
+                total_right=pos["right"],
+                label_y=490,
+                card_y=535,
+                card_scale=0.77,
+                maximum_width=350,
             )
 
-        draw.text(
-            (label_x, 490),
-            label,
-            font=FONT_LABEL,
-            fill=GOLD_LIGHT if active else WHITE,
+        return
+
+    # THREE OR FOUR HANDS:
+    # A dedicated 2x2 grid prevents split hands from covering each other.
+    #
+    # HAND 1        HAND 2
+    #
+    # HAND 3        HAND 4
+
+    positions = [
+        {
+            "center": 275,
+            "label": 65,
+            "right": 475,
+            "label_y": 465,
+            "card_y": 505,
+        },
+        {
+            "center": 725,
+            "label": 515,
+            "right": 925,
+            "label_y": 465,
+            "card_y": 505,
+        },
+        {
+            "center": 275,
+            "label": 65,
+            "right": 475,
+            "label_y": 665,
+            "card_y": 705,
+        },
+        {
+            "center": 725,
+            "label": 515,
+            "right": 925,
+            "label_y": 665,
+            "card_y": 705,
+        },
+    ]
+
+    for index, hand in enumerate(hands):
+        if index >= len(positions):
+            break
+
+        pos = positions[index]
+
+        draw_player_hand(
+            draw=draw,
+            hand=hand,
+            index=index,
+            active_hand=active_hand,
+            result=result,
+            center_x=pos["center"],
+            label_x=pos["label"],
+            total_right=pos["right"],
+            label_y=pos["label_y"],
+            card_y=pos["card_y"],
+            card_scale=0.55,
+            maximum_width=350,
         )
-
-        right_aligned(
-            draw,
-            SAFE_RIGHT,
-            487,
-            str(total),
-            FONT_TOTAL,
-            GOLD_LIGHT if active else WHITE,
-        )
-
-        scale = draw_card_row(
-            draw,
-            cards,
-            y=535,
-            preferred_scale=card_scale,
-            center_x=center_x,
-            maximum_width=730 if count == 1 else 350,
-        )
-
-        status = hand.get("result")
-
-        if status:
-            status_color = (
-                GOLD_LIGHT
-                if status in (
-                    "Win",
-                    "Natural Blackjack",
-                    "Push",
-                )
-                else (255, 140, 145)
-            )
-
-            status_text = str(status).upper()
-
-        elif active:
-            status_text = "YOUR TURN"
-            status_color = TEAL
-
-        elif hand.get("finished"):
-            status_text = "COMPLETE"
-            status_color = WHITE
-
-        else:
-            status_text = ""
-            status_color = WHITE
-
-        if status_text:
-            card_height = int(162 * scale)
-
-            status_y = min(
-                HEIGHT - 35,
-                535 + card_height + 9,
-            )
-
-            centered(
-                draw,
-                center_x,
-                status_y,
-                status_text,
-                FONT_SMALL,
-                status_color,
-            )
 
 
 def render_blackjack_table(
