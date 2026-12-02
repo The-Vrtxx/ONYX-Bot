@@ -33,7 +33,10 @@ from cogs.economy._common import (
 from cogs.economy.games._blackjack import BlackjackView
 from cogs.economy.games._quick_games import QuickGameView
 from cogs.economy.games._slots import SlotsView
-from cogs.economy.games._mines import MinesView
+from cogs.economy.games._mines import (
+    MinesView,
+    load_mines_settings,
+)
 from cogs.economy.games._roulette import RouletteView
 from cogs.economy.games._crash import CrashView
 from cogs.economy.games._baccarat import BaccaratView
@@ -785,42 +788,40 @@ class Economy(commands.Cog):
             view=view,
         )
 
-    @commands.command(
-        name="mines",
-        help="Play ONYX Mines. Usage: ,mines <amount|half|all> [mine_count]",
+   @commands.command(
+    name="mines",
+    help="Play ONYX Mines. Usage: ,mines <amount|half|all> [mine_count]",
+)
+async def mines(self, ctx, amount: str, mine_count: int = None):
+    settings = await load_mines_settings(self.bot)
+
+    if mine_count is None:
+        mine_count = settings["default_mines"]
+
+    if not 1 <= mine_count <= 19:
+        return await ctx.send("Choose between 1 and 19 mines.")
+
+    game_result = await self.begin_game(ctx, amount, "mines_wager")
+    if not game_result:
+        return
+
+    reference, amount = game_result
+
+    view = MinesView(
+        self.bot,
+        ctx.author.id,
+        amount,
+        reference,
+        mines=mine_count,
+        result_handler=self.arcade.result_handler,
     )
-    async def mines(self, ctx, amount: str, mine_count: int = 3):
-        if not 1 <= mine_count <= 19:
-            return await ctx.send(
-                "Choose between 1 and 19 mines."
-            )
 
-        game_result = await self.begin_game(
-            ctx,
-            amount,
-            "mines_wager",
-        )
-
-        if not game_result:
-            return
-
-        reference, amount = game_result
-
-        view = MinesView(
-            self.bot,
-            ctx.author.id,
-            amount,
-            reference,
-            mines=mine_count,
-            result_handler=self.arcade.result_handler,
-        )
-
-        await ctx.send(
-            embed=view.current_embed(
-                "Pick a tile. Cash out whenever you want after a safe pick."
-            ),
-            view=view,
-        )
+    await ctx.send(
+        embed=view.current_embed(
+            "Pick a tile. Cash out whenever you want after a safe pick."
+        ),
+        view=view,
+    )
 
     @commands.command(
         name="roulette",
