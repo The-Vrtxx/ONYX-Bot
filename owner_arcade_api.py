@@ -24,6 +24,16 @@ DEFAULT_CONFIG = {
         "crash": True,
     },
     "streaks_enabled": True,
+    "streak_games": {
+        "blackjack": True,
+        "baccarat": True,
+        "slots": True,
+        "dice": True,
+        "betflip": True,
+        "mines": True,
+        "roulette": True,
+        "crash": False,
+    },
     "minimum_wager": 1,
     "maximum_wager": 1000000,
     "maximum_payout": 2000000,
@@ -31,6 +41,7 @@ DEFAULT_CONFIG = {
 }
 
 GAME_KEYS = set(DEFAULT_CONFIG["games"])
+STREAK_GAME_KEYS = set(DEFAULT_CONFIG["streak_games"])
 CONFIG_KEYS = set(DEFAULT_CONFIG) - {"games"}
 
 
@@ -96,6 +107,23 @@ def _config(raw):
         for game in GAME_KEYS
     }
 
+    streak_games = value.get("streak_games", {})
+
+    result["streak_games"] = {
+        game: bool(
+            streak_games.get(
+                game,
+                DEFAULT_CONFIG["streak_games"][game]
+            )
+        )
+        if isinstance(streak_games, dict)
+        else DEFAULT_CONFIG["streak_games"][game]
+        for game in STREAK_GAME_KEYS
+    }
+
+    # CRASH IS PERMANENTLY EXCLUDED FROM STREAKS.
+    result["streak_games"]["crash"] = False
+
     return result
 
 
@@ -157,15 +185,21 @@ def register_arcade_routes(app, require_user, bot_owner_id):
             "enabled",
             "games",
             "streaks_enabled",
+            "streak_games",
             "minimum_wager",
             "maximum_wager",
             "maximum_payout",
             "maximum_streak_wins",
         }
 
-        if set(body) - allowed:
+        unknown = set(body) - allowed
+
+        if unknown:
             return web.json_response(
-                {"error": "One or more settings are not editable."},
+                {
+                    "error": "One or more settings are not editable.",
+                    "unknown_settings": sorted(unknown)
+                },
                 status=400
             )
 
@@ -184,16 +218,20 @@ def register_arcade_routes(app, require_user, bot_owner_id):
                 current = _config(row["config"])
                 updated = dict(current)
 
+                # GLOBAL SETTINGS
                 for key in ("enabled", "streaks_enabled"):
                     if key in body:
                         if not isinstance(body[key], bool):
                             return web.json_response(
-                                {"error": f"{key} must be true or false."},
+                                {
+                                    "error": f"{key} must be true or false."
+                                },
                                 status=400
                             )
 
                         updated[key] = body[key]
 
+                # INDIVIDUAL GAME SETTINGS
                 if "games" in body:
                     if (
                         not isinstance(body["games"], dict)
@@ -207,12 +245,45 @@ def register_arcade_routes(app, require_user, bot_owner_id):
                     for game, enabled in body["games"].items():
                         if not isinstance(enabled, bool):
                             return web.json_response(
-                                {"error": f"{game} must be true or false."},
+                                {
+                                    "error": f"{game} must be true or false."
+                                },
                                 status=400
                             )
 
                         updated["games"][game] = enabled
 
+                # PER-GAME STREAK SETTINGS
+                if "streak_games" in body:
+                    streak_games = body["streak_games"]
+
+                    if (
+                        not isinstance(streak_games, dict)
+                        or set(streak_games) - STREAK_GAME_KEYS
+                    ):
+                        return web.json_response(
+                            {"error": "Invalid streak game settings."},
+                            status=400
+                        )
+
+                    for game, enabled in streak_games.items():
+                        if not isinstance(enabled, bool):
+                            return web.json_response(
+                                {
+                                    "error": (
+                                        f"{game} streak setting "
+                                        "must be true or false."
+                                    )
+                                },
+                                status=400
+                            )
+
+                        updated["streak_games"][game] = enabled
+
+                    # CRASH CAN NEVER BE STREAK-ELIGIBLE.
+                    updated["streak_games"]["crash"] = False
+
+                # WAGER AND PAYOUT LIMITS
                 bounds = {
                     "minimum_wager": (1, 2_000_000_000),
                     "maximum_wager": (1, 2_000_000_000),
@@ -243,6 +314,7 @@ def register_arcade_routes(app, require_user, bot_owner_id):
 
                     updated[key] = value
 
+                # VALIDATE WAGER RELATIONSHIP
                 if (
                     updated["minimum_wager"]
                     > updated["maximum_wager"]
@@ -256,6 +328,10 @@ def register_arcade_routes(app, require_user, bot_owner_id):
                         status=400
                     )
 
+                # FINAL CRASH SAFETY CHECK
+                updated["streak_games"]["crash"] = False
+
+                # SAVE CONFIGURATION
                 await conn.execute("""
                     UPDATE onyx_arcade_control
                     SET config=$1::jsonb,
@@ -385,6 +461,7 @@ def register_arcade_routes(app, require_user, bot_owner_id):
             ]
         })
 
+    # ARCADE CONFIGURATION ROUTES
     app.router.add_get(
         "/api/owner/arcade/config",
         get_config
@@ -395,11 +472,13 @@ def register_arcade_routes(app, require_user, bot_owner_id):
         update_config
     )
 
+    # ARCADE STREAK ROUTES
     app.router.add_get(
         "/api/owner/arcade/streaks",
         active_streaks
     )
 
+    # ARCADE ADMIN LOG ROUTES
     app.router.add_get(
         "/api/owner/arcade/logs",
         admin_logs
