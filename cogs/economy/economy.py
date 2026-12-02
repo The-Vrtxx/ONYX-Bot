@@ -788,9 +788,9 @@ class Economy(commands.Cog):
             view=view,
         )
 
-   @commands.command(
-    name="mines",
-    help="Play ONYX Mines. Usage: ,mines <amount|half|all> [mine_count]",
+@commands.command(
+        name="mines",
+        help="Play ONYX Mines. Usage: ,mines <amount|half|all> [mine_count]",
 )
 async def mines(self, ctx, amount: str, mine_count: int = None):
     settings = await load_mines_settings(self.bot)
