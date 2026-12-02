@@ -39,12 +39,19 @@ from cogs.economy.games._crash import CrashView
 from cogs.economy.games._baccarat import BaccaratView
 from cogs.economy.games._manager import ArcadeManager
 from cogs.economy.games._streak_views import StreakDecisionView
+
 from cogs.economy.games._streaks import (
     ensure_streak_tables,
     create_streak,
     get_streak,
 )
-from cogs.economy.games._controls import ensure_arcade_control_tables
+
+from cogs.economy.games._controls import (
+    ensure_arcade_control_tables,
+    claim_game_cooldown,
+    release_game_cooldown,
+)
+
 from cogs.economy.games._stats import (
     ensure_arcade_stats_tables,
     record_arcade_round,
@@ -134,7 +141,8 @@ async def claim_reward(
                 ON CONFLICT (user_id, action) DO UPDATE
                 SET next_claim_at =
                     CURRENT_TIMESTAMP + ($3 * INTERVAL '1 second')
-                WHERE onyx_economy_cooldowns.next_claim_at <= CURRENT_TIMESTAMP
+                WHERE onyx_economy_cooldowns.next_claim_at
+                    <= CURRENT_TIMESTAMP
                 RETURNING next_claim_at
             """, user_id, action, int(cooldown))
 
@@ -154,11 +162,15 @@ async def claim_reward(
                     amount,
                     source=f"reward_{action}",
                     description=f"ONYX {action} reward",
-                    reference_id=f"{action}:{user_id}:{uuid.uuid4().hex}",
+                    reference_id=(
+                        f"{action}:{user_id}:{uuid.uuid4().hex}"
+                    ),
                 )
 
                 if not result.get("ok"):
-                    raise RuntimeError("Reward could not be granted.")
+                    raise RuntimeError(
+                        "Reward could not be granted."
+                    )
 
             return True, amount
 
@@ -227,7 +239,7 @@ class Economy(commands.Cog):
         return True
 
     async def begin_game(self, ctx, amount, source):
-        """Resolve a numeric, half, or all wager and place the bet."""
+        """Resolve a wager, enforce game cooldowns, and place the bet."""
 
         if not await self.available(ctx):
             return None
@@ -278,6 +290,28 @@ class Economy(commands.Cog):
                 )
                 return None
 
+        game = str(source).casefold().removesuffix("_wager")
+
+        claimed, remaining = await claim_game_cooldown(
+            self.bot,
+            ctx.author.id,
+            game,
+        )
+
+        if not claimed:
+            minutes, seconds = divmod(remaining, 60)
+
+            if minutes:
+                wait_text = f"{minutes}m {seconds}s"
+            else:
+                wait_text = f"{seconds}s"
+
+            await ctx.send(
+                f"⏳ You must wait **{wait_text}** before "
+                f"starting another {game.title()} game."
+            )
+            return None
+
         result = await place_wager(
             self.bot,
             ctx.author.id,
@@ -286,6 +320,12 @@ class Economy(commands.Cog):
         )
 
         if not result.get("ok"):
+            await release_game_cooldown(
+                self.bot,
+                ctx.author.id,
+                game,
+            )
+
             await ctx.send(
                 result.get("error", "Unable to place that wager.")
             )
@@ -320,10 +360,12 @@ class Economy(commands.Cog):
             name="Lifetime earned",
             value=money(wallet["lifetime_earned"]),
         )
+
         em.add_field(
             name="Lifetime spent",
             value=money(wallet["lifetime_spent"]),
         )
+
         em.set_footer(
             text="One global wallet shared across every ONYX server"
         )
@@ -531,14 +573,17 @@ class Economy(commands.Cog):
             "💰 ONYX Global Economy",
             "Earn Credits, build your wallet, and play in the ONYX Arcade.",
         )
+
         em.add_field(
             name="Daily",
             value=money(config["daily_reward"]),
         )
+
         em.add_field(
             name="Weekly",
             value=money(config["weekly_reward"]),
         )
+
         em.add_field(
             name="Bet limits",
             value=(
@@ -546,6 +591,7 @@ class Economy(commands.Cog):
                 f"{config['max_bet']:,}"
             ),
         )
+
         em.set_footer(
             text="Credits are global across every ONYX server."
         )
@@ -649,6 +695,7 @@ class Economy(commands.Cog):
             amount,
             "betflip_wager",
         )
+
         if not game_result:
             return
 
@@ -682,6 +729,7 @@ class Economy(commands.Cog):
             amount,
             "dice_wager",
         )
+
         if not game_result:
             return
 
@@ -715,6 +763,7 @@ class Economy(commands.Cog):
             amount,
             "slots_wager",
         )
+
         if not game_result:
             return
 
@@ -751,6 +800,7 @@ class Economy(commands.Cog):
             amount,
             "mines_wager",
         )
+
         if not game_result:
             return
 
@@ -783,6 +833,7 @@ class Economy(commands.Cog):
             amount,
             "roulette_wager",
         )
+
         if not game_result:
             return
 
@@ -846,6 +897,7 @@ class Economy(commands.Cog):
             amount,
             "crash_wager",
         )
+
         if not game_result:
             return
 
@@ -880,6 +932,7 @@ class Economy(commands.Cog):
             amount,
             "blackjack_wager",
         )
+
         if not game_result:
             return
 
@@ -888,6 +941,7 @@ class Economy(commands.Cog):
         draw = BlackjackView.draw
         player = [draw(), draw()]
         dealer = [draw(), draw()]
+
         view = BlackjackView(
             self.bot,
             ctx.author.id,
@@ -903,9 +957,6 @@ class Economy(commands.Cog):
         player_total = view.total(player)
         dealer_showing_ace = dealer[0][0] == "A"
 
-        # A natural blackjack can be settled immediately when the dealer
-        # does not show an Ace. Against an Ace, preserve the insurance
-        # decision and let the player stand or take insurance.
         player_natural_ready = (
             player_total == 21
             and (view.dealer_checked or not dealer_showing_ace)
@@ -991,6 +1042,7 @@ class Economy(commands.Cog):
                     reveal=True,
                     result=natural_result,
                 )
+
                 embed.description += (
                     "\n\n━━━━━━━━━━━━━━━━━━━━\n\n"
                     f"{decision_embed.description}"
@@ -1038,9 +1090,6 @@ class Economy(commands.Cog):
                 ),
             )
 
-        # A dealer showing a ten-value card has already been checked
-        # by BlackjackView. If the dealer has blackjack, settle now.
-        # An Ace-up dealer is intentionally left for the insurance flow.
         if (
             view.dealer_checked
             and view.dealer_blackjack
@@ -1073,8 +1122,6 @@ class Economy(commands.Cog):
                 ),
             )
 
-        # Includes Ace-up dealer hands, allowing insurance before
-        # the dealer's blackjack check is completed.
         await ctx.send(
             embed=view.display(),
             view=view,
@@ -1137,6 +1184,7 @@ class Economy(commands.Cog):
                     minimum,
                     ctx.author.id,
                 )
+
             else:
                 await conn.execute(
                     f"""UPDATE onyx_economy_settings
