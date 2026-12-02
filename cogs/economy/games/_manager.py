@@ -607,7 +607,8 @@ class ArcadeManager:
                     result_handler=self.result_handler,
                     streak_id=streak_id,
                 )
-
+                
+                await view.load_rules() 
                 player_total = view.total(player)
                 dealer_showing_ace = dealer[0][0] == "A"
 
