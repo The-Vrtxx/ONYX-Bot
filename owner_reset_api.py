@@ -21,8 +21,72 @@ from aiohttp import web
 PREVIEW_LIFETIME_MINUTES = 15
 CONFIRMATION_TEXT = "RESET ONYX PROGRESSION"
 
-# Every table and SQL statement below is explicitly allowlisted.
-# Do not accept table names or SQL from an API request.
+
+# Every table and SQL statement is explicitly allowlisted.
+# Never accept table names or SQL from an API request.
+
+CREDIT_RESET_SQL = """
+    UPDATE onyx_credit_wallet
+    SET credits = 0,
+        lifetime_earned = 0,
+        lifetime_spent = 0,
+        updated_at = CURRENT_TIMESTAMP
+"""
+
+PROFILE_RESET_SQL = """
+    UPDATE onyx_profile_equipped
+    SET frame_id = 'default',
+        theme_id = 'onyx',
+        emblem_id = 'default',
+        effect_id = 'none',
+        title_id = NULL,
+        background_id = 'default',
+        badge_id = 'default',
+        frame_category = 'frame'
+"""
+
+
+ACHIEVEMENT_TABLES = [
+    "onyx_user_achievements",
+    "onyx_achievement_metrics",
+    "onyx_achievement_unlocks",
+    "onyx_achievement_titles",
+    "onyx_achievement_equipped",
+    "onyx_achievement_seen_commands",
+    "onyx_achievement_seen_guilds",
+    "onyx_achievement_seen_days",
+    "onyx_achievement_secret_unlocks",
+    "onyx_achievement_secret_state",
+    "onyx_achievement_arcade_games",
+]
+
+ACHIEVEMENT_STATEMENTS = [
+    f"DELETE FROM {table}"
+    for table in ACHIEVEMENT_TABLES
+]
+
+INVENTORY_TABLES = [
+    "onyx_prestige_owned",
+    "onyx_profile_equipped",
+]
+
+INVENTORY_STATEMENTS = [
+    "DELETE FROM onyx_prestige_owned",
+    PROFILE_RESET_SQL,
+]
+
+LEVEL_TABLES = [
+    "onyx_global_levels",
+    "onyx_xp_reward_claims",
+    "onyx_xp_reward_limits",
+    "onyx_xp_reward_events",
+]
+
+LEVEL_STATEMENTS = [
+    f"DELETE FROM {table}"
+    for table in LEVEL_TABLES
+]
+
 
 RESET_SCOPES = {
     "credits": {
@@ -31,125 +95,32 @@ RESET_SCOPES = {
             "onyx_credit_wallet",
         ],
         "statements": [
-            """
-            UPDATE onyx_credit_wallet
-            SET balance = 0,
-                lifetime_earned = 0,
-                lifetime_spent = 0
-            """
+            CREDIT_RESET_SQL,
         ],
     },
 
     "inventory": {
         "label": "Inventories Only",
-        "tables": [
-            "onyx_prestige_owned",
-            "onyx_profile_equipped",
-        ],
-        "statements": [
-            "DELETE FROM onyx_prestige_owned",
-            """
-            UPDATE onyx_profile_equipped
-            SET frame_id = NULL,
-                theme_id = NULL,
-                emblem_id = NULL,
-                effect_id = NULL,
-                title_id = NULL,
-                background_id = NULL,
-                badge_id = NULL,
-                frame_category = NULL
-            """,
-        ],
+        "tables": INVENTORY_TABLES,
+        "statements": INVENTORY_STATEMENTS,
     },
 
     "levels": {
         "label": "Levels Only",
-        "tables": [
-            "onyx_global_levels",
-            "onyx_xp_reward_claims",
-            "onyx_xp_reward_limits",
-            "onyx_xp_reward_events",
-        ],
-        "statements": [
-            "DELETE FROM onyx_global_levels",
-            "DELETE FROM onyx_xp_reward_claims",
-            "DELETE FROM onyx_xp_reward_limits",
-            "DELETE FROM onyx_xp_reward_events",
-        ],
+        "tables": LEVEL_TABLES,
+        "statements": LEVEL_STATEMENTS,
     },
 
     "achievements": {
         "label": "Achievements Only",
-        "tables": [
-            "onyx_user_achievements",
-            "onyx_achievement_metrics",
-            "onyx_achievement_unlocks",
-            "onyx_achievement_titles",
-            "onyx_achievement_equipped",
-            "onyx_achievement_seen_commands",
-            "onyx_achievement_seen_guilds",
-            "onyx_achievement_seen_days",
-            "onyx_achievement_secret_unlocks",
-            "onyx_achievement_secret_state",
-            "onyx_achievement_arcade_games",
-        ],
-        "statements": [
-            "DELETE FROM onyx_user_achievements",
-            "DELETE FROM onyx_achievement_metrics",
-            "DELETE FROM onyx_achievement_unlocks",
-            "DELETE FROM onyx_achievement_titles",
-            "DELETE FROM onyx_achievement_equipped",
-            "DELETE FROM onyx_achievement_seen_commands",
-            "DELETE FROM onyx_achievement_seen_guilds",
-            "DELETE FROM onyx_achievement_seen_days",
-            "DELETE FROM onyx_achievement_secret_unlocks",
-            "DELETE FROM onyx_achievement_secret_state",
-            "DELETE FROM onyx_achievement_arcade_games",
-        ],
+        "tables": ACHIEVEMENT_TABLES,
+        "statements": ACHIEVEMENT_STATEMENTS,
     },
 
     "inventory_achievements": {
         "label": "Inventory & Achievement Wipe",
-        "tables": [
-            "onyx_prestige_owned",
-            "onyx_profile_equipped",
-            "onyx_user_achievements",
-            "onyx_achievement_metrics",
-            "onyx_achievement_unlocks",
-            "onyx_achievement_titles",
-            "onyx_achievement_equipped",
-            "onyx_achievement_seen_commands",
-            "onyx_achievement_seen_guilds",
-            "onyx_achievement_seen_days",
-            "onyx_achievement_secret_unlocks",
-            "onyx_achievement_secret_state",
-            "onyx_achievement_arcade_games",
-        ],
-        "statements": [
-            "DELETE FROM onyx_prestige_owned",
-            """
-            UPDATE onyx_profile_equipped
-            SET frame_id = NULL,
-                theme_id = NULL,
-                emblem_id = NULL,
-                effect_id = NULL,
-                title_id = NULL,
-                background_id = NULL,
-                badge_id = NULL,
-                frame_category = NULL
-            """,
-            "DELETE FROM onyx_user_achievements",
-            "DELETE FROM onyx_achievement_metrics",
-            "DELETE FROM onyx_achievement_unlocks",
-            "DELETE FROM onyx_achievement_titles",
-            "DELETE FROM onyx_achievement_equipped",
-            "DELETE FROM onyx_achievement_seen_commands",
-            "DELETE FROM onyx_achievement_seen_guilds",
-            "DELETE FROM onyx_achievement_seen_days",
-            "DELETE FROM onyx_achievement_secret_unlocks",
-            "DELETE FROM onyx_achievement_secret_state",
-            "DELETE FROM onyx_achievement_arcade_games",
-        ],
+        "tables": INVENTORY_TABLES + ACHIEVEMENT_TABLES,
+        "statements": INVENTORY_STATEMENTS + ACHIEVEMENT_STATEMENTS,
     },
 
     "everything": {
@@ -157,62 +128,32 @@ RESET_SCOPES = {
         "tables": [
             "onyx_credit_wallet",
             "onyx_prestige_wallet",
-            "onyx_prestige_owned",
-            "onyx_profile_equipped",
-            "onyx_global_levels",
-            "onyx_xp_reward_claims",
-            "onyx_xp_reward_limits",
-            "onyx_xp_reward_events",
-            "onyx_user_achievements",
-            "onyx_achievement_metrics",
-            "onyx_achievement_unlocks",
-            "onyx_achievement_titles",
-            "onyx_achievement_equipped",
-            "onyx_achievement_seen_commands",
-            "onyx_achievement_seen_guilds",
-            "onyx_achievement_seen_days",
-            "onyx_achievement_secret_unlocks",
-            "onyx_achievement_secret_state",
-            "onyx_achievement_arcade_games",
-        ],
+        ] + INVENTORY_TABLES + LEVEL_TABLES + ACHIEVEMENT_TABLES,
         "statements": [
-            """
-            UPDATE onyx_credit_wallet
-            SET balance = 0,
-                lifetime_earned = 0,
-                lifetime_spent = 0
-            """,
+            CREDIT_RESET_SQL,
             "UPDATE onyx_prestige_wallet SET tokens = 0",
-            "DELETE FROM onyx_prestige_owned",
-            """
-            UPDATE onyx_profile_equipped
-            SET frame_id = NULL,
-                theme_id = NULL,
-                emblem_id = NULL,
-                effect_id = NULL,
-                title_id = NULL,
-                background_id = NULL,
-                badge_id = NULL,
-                frame_category = NULL
-            """,
-            "DELETE FROM onyx_global_levels",
-            "DELETE FROM onyx_xp_reward_claims",
-            "DELETE FROM onyx_xp_reward_limits",
-            "DELETE FROM onyx_xp_reward_events",
-            "DELETE FROM onyx_user_achievements",
-            "DELETE FROM onyx_achievement_metrics",
-            "DELETE FROM onyx_achievement_unlocks",
-            "DELETE FROM onyx_achievement_titles",
-            "DELETE FROM onyx_achievement_equipped",
-            "DELETE FROM onyx_achievement_seen_commands",
-            "DELETE FROM onyx_achievement_seen_guilds",
-            "DELETE FROM onyx_achievement_seen_days",
-            "DELETE FROM onyx_achievement_secret_unlocks",
-            "DELETE FROM onyx_achievement_secret_state",
-            "DELETE FROM onyx_achievement_arcade_games",
-        ],
+        ] + INVENTORY_STATEMENTS + LEVEL_STATEMENTS + ACHIEVEMENT_STATEMENTS,
     },
 }
+
+
+def validate_scope_definitions():
+    """Catch mismatched table and SQL lists before registering routes."""
+
+    for scope, definition in RESET_SCOPES.items():
+        if len(definition["tables"]) != len(definition["statements"]):
+            raise RuntimeError(
+                f"ONYX reset scope '{scope}' has mismatched tables "
+                "and SQL statements."
+            )
+
+        if len(set(definition["tables"])) != len(definition["tables"]):
+            raise RuntimeError(
+                f"ONYX reset scope '{scope}' contains duplicate tables."
+            )
+
+
+validate_scope_definitions()
 
 
 async def ensure_reset_tables(conn):
@@ -243,16 +184,18 @@ async def ensure_reset_tables(conn):
 
 
 async def table_exists(conn, table_name):
-    """Check a known allowlisted table without assuming deployment schema."""
+    """Check whether an allowlisted table exists in the public schema."""
 
-    return bool(await conn.fetchval(
-        "SELECT to_regclass($1) IS NOT NULL",
-        f"public.{table_name}",
-    ))
+    return bool(
+        await conn.fetchval(
+            "SELECT to_regclass($1) IS NOT NULL",
+            f"public.{table_name}",
+        )
+    )
 
 
 async def get_table_counts(conn, table_names):
-    """Return row counts for tables that exist."""
+    """Return row counts for existing tables."""
 
     counts = {}
 
@@ -261,17 +204,18 @@ async def get_table_counts(conn, table_names):
             counts[table_name] = None
             continue
 
-        # table_name comes exclusively from RESET_SCOPES.
+        # Names originate only from the hardcoded RESET_SCOPES allowlist.
         result = await conn.fetchval(
-            f'SELECT COUNT(*) FROM "{table_name}"'
+            f'SELECT COUNT(*) FROM public."{table_name}"'
         )
+
         counts[table_name] = int(result or 0)
 
     return counts
 
 
 async def execute_scope(conn, scope):
-    """Execute one allowlisted scope. Caller must own a transaction."""
+    """Execute one allowlisted scope inside the caller's transaction."""
 
     definition = RESET_SCOPES[scope]
     results = {}
@@ -290,6 +234,12 @@ async def execute_scope(conn, scope):
     return results
 
 
+def parse_request_body(body):
+    """Return a dictionary or None for invalid request JSON."""
+
+    return body if isinstance(body, dict) else None
+
+
 def register_reset_routes(app, require_user, bot_owner_id):
     """Register owner-only global reset endpoints."""
 
@@ -302,16 +252,25 @@ def register_reset_routes(app, require_user, bot_owner_id):
                 content_type="application/json",
             )
 
-        return int(user_id)
+        try:
+            return int(user_id)
+        except (TypeError, ValueError):
+            raise web.HTTPForbidden(
+                text='{"error":"Owner identity could not be verified."}',
+                content_type="application/json",
+            )
 
     async def create_preview(request):
         owner_id = require_owner(request)
 
         try:
-            body = await request.json()
+            body = parse_request_body(await request.json())
         except Exception:
+            body = None
+
+        if body is None:
             return web.json_response(
-                {"error": "A valid JSON request body is required."},
+                {"error": "A valid JSON object is required."},
                 status=400,
             )
 
@@ -327,6 +286,7 @@ def register_reset_routes(app, require_user, bot_owner_id):
             )
 
         preview_id = secrets.token_urlsafe(24)
+
         expires_at = datetime.now(timezone.utc) + timedelta(
             minutes=PREVIEW_LIFETIME_MINUTES
         )
@@ -366,8 +326,8 @@ def register_reset_routes(app, require_user, bot_owner_id):
             "confirmation_required": CONFIRMATION_TEXT,
             "warning": (
                 "This affects global player progression across ONYX. "
-                "Protected catalogs, assets, settings, and transaction "
-                "history are not deleted."
+                "Protected catalogs, assets, settings, permissions, and "
+                "transaction history are not deleted."
             ),
         })
 
@@ -375,10 +335,13 @@ def register_reset_routes(app, require_user, bot_owner_id):
         owner_id = require_owner(request)
 
         try:
-            body = await request.json()
+            body = parse_request_body(await request.json())
         except Exception:
+            body = None
+
+        if body is None:
             return web.json_response(
-                {"error": "A valid JSON request body is required."},
+                {"error": "A valid JSON object is required."},
                 status=400,
             )
 
@@ -403,88 +366,96 @@ def register_reset_routes(app, require_user, bot_owner_id):
         async with request.app["db"].acquire() as conn:
             await ensure_reset_tables(conn)
 
-            try:
-                async with conn.transaction():
-                    preview = await conn.fetchrow("""
-                        SELECT preview_id, actor_id, scope,
-                               counts_json, expires_at, executed_at
-                        FROM onyx_reset_previews
-                        WHERE preview_id = $1
-                        FOR UPDATE
-                    """, preview_id)
+            # Any exception inside this block rolls back the reset,
+            # audit entry, and preview execution marker together.
+            async with conn.transaction():
+                preview = await conn.fetchrow("""
+                    SELECT preview_id, actor_id, scope,
+                           counts_json, expires_at, executed_at
+                    FROM onyx_reset_previews
+                    WHERE preview_id = $1
+                    FOR UPDATE
+                """, preview_id)
 
-                    if preview is None:
-                        return web.json_response(
-                            {"error": "Reset preview not found."},
-                            status=404,
-                        )
-
-                    if int(preview["actor_id"]) != owner_id:
-                        return web.json_response(
-                            {"error": "This preview belongs to another owner session."},
-                            status=403,
-                        )
-
-                    if preview["executed_at"] is not None:
-                        return web.json_response(
-                            {"error": "This preview has already been used."},
-                            status=409,
-                        )
-
-                    if preview["expires_at"] <= datetime.now(timezone.utc):
-                        return web.json_response(
-                            {"error": "This preview has expired. Create a new preview."},
-                            status=410,
-                        )
-
-                    scope = preview["scope"]
-
-                    if scope not in RESET_SCOPES:
-                        return web.json_response(
-                            {"error": "The stored reset scope is invalid."},
-                            status=400,
-                        )
-
-                    # Recount inside the execution transaction.
-                    # These are the counts immediately before the reset.
-                    counts = await get_table_counts(
-                        conn,
-                        RESET_SCOPES[scope]["tables"],
+                if preview is None:
+                    return web.json_response(
+                        {"error": "Reset preview not found."},
+                        status=404,
                     )
 
-                    results = await execute_scope(conn, scope)
+                if int(preview["actor_id"]) != owner_id:
+                    return web.json_response(
+                        {
+                            "error": (
+                                "This preview belongs to another "
+                                "owner session."
+                            )
+                        },
+                        status=403,
+                    )
 
-                    await conn.execute("""
-                        INSERT INTO onyx_reset_audit (
-                            actor_id,
-                            scope,
-                            scope_label,
-                            counts_json
-                        )
-                        VALUES ($1, $2, $3, $4)
-                    """,
-                        owner_id,
+                if preview["executed_at"] is not None:
+                    return web.json_response(
+                        {"error": "This preview has already been used."},
+                        status=409,
+                    )
+
+                if preview["expires_at"] <= datetime.now(timezone.utc):
+                    return web.json_response(
+                        {
+                            "error": (
+                                "This preview has expired. "
+                                "Create a new preview."
+                            )
+                        },
+                        status=410,
+                    )
+
+                scope = preview["scope"]
+
+                if scope not in RESET_SCOPES:
+                    return web.json_response(
+                        {"error": "The stored reset scope is invalid."},
+                        status=400,
+                    )
+
+                # Recount immediately before the reset.
+                counts = await get_table_counts(
+                    conn,
+                    RESET_SCOPES[scope]["tables"],
+                )
+
+                results = await execute_scope(conn, scope)
+
+                await conn.execute("""
+                    INSERT INTO onyx_reset_audit (
+                        actor_id,
                         scope,
-                        RESET_SCOPES[scope]["label"],
-                        json.dumps({
-                            "before": counts,
-                            "results": results,
-                        }),
+                        scope_label,
+                        counts_json
                     )
+                    VALUES ($1, $2, $3, $4)
+                """,
+                    owner_id,
+                    scope,
+                    RESET_SCOPES[scope]["label"],
+                    json.dumps({
+                        "before": counts,
+                        "results": results,
+                    }),
+                )
 
-                    await conn.execute("""
-                        UPDATE onyx_reset_previews
-                        SET executed_at = CURRENT_TIMESTAMP
-                        WHERE preview_id = $1
-                    """, preview_id)
-
-            except Exception:
-                # PostgreSQL rolls back the entire reset transaction.
-                raise
+                await conn.execute("""
+                    UPDATE onyx_reset_previews
+                    SET executed_at = CURRENT_TIMESTAMP
+                    WHERE preview_id = $1
+                """, preview_id)
 
         return web.json_response({
             "success": True,
-            "message": "The selected global player progression reset completed.",
+            "message": (
+                "The selected global player progression reset completed."
+            ),
             "scope": scope,
             "label": RESET_SCOPES[scope]["label"],
             "counts_before_reset": counts,
