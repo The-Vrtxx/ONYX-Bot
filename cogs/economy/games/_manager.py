@@ -26,7 +26,11 @@ from cogs.economy.games._streaks import (
     record_streak_win,
 )
 from cogs.economy.games._stats import record_arcade_round
-from cogs.economy.games._controls import game_is_enabled
+from cogs.economy.games._controls import (
+    game_is_enabled,
+    get_arcade_config,
+    get_game_maximum_payout,
+)
 
 
 log = logging.getLogger(__name__)
@@ -136,8 +140,6 @@ class ArcadeManager:
         if not recorded:
             return True
 
-        # Award configurable XP only after a newly recorded arcade round.
-        # The event key prevents duplicate rewards if a result is retried.
         try:
             levels = self.bot.get_cog("Levels")
             xp_rewards = self.bot.get_cog("XPRewards")
@@ -208,8 +210,28 @@ class ArcadeManager:
         )
         username = interaction.user.name
 
-        game = str(game_view.game)
+        game = str(game_view.game).casefold()
         streak_id = getattr(game_view, "streak_id", None)
+        payout = max(0, int(payout))
+
+        # Apply global and per-game payout ceilings before recording
+        # a normal result or opening a new streak.
+        if outcome != "push" and not streak_id and payout > 0:
+            arcade_config = await get_arcade_config(self.bot)
+            game_limit = await get_game_maximum_payout(self.bot, game)
+            payout_limit = min(
+                int(arcade_config["maximum_payout"]),
+                int(game_limit),
+            )
+
+            if payout > payout_limit:
+                original_payout = payout
+                payout = payout_limit
+                result_text += (
+                    f"\n\n⚠️ **Payout limit applied:** "
+                    f"{money(original_payout)} was limited to "
+                    f"{money(payout)} by the current arcade settings."
+                )
 
         blackjack_settlement = (
             getattr(game_view, "settlement", None)
@@ -607,8 +629,8 @@ class ArcadeManager:
                     result_handler=self.result_handler,
                     streak_id=streak_id,
                 )
-                
-                await view.load_rules() 
+
+                await view.load_rules()
                 player_total = view.total(player)
                 dealer_showing_ace = dealer[0][0] == "A"
 
