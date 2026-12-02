@@ -1,3 +1,4 @@
+
 """ONYX arcade streak engine.
 
 A streak keeps its winnings in PostgreSQL until the player cashes out.
@@ -17,6 +18,7 @@ from currency_system import (
 )
 from cogs.economy.games._controls import (
     get_arcade_config,
+    get_game_maximum_payout,
     streak_game_is_enabled,
 )
 
@@ -98,7 +100,11 @@ async def create_streak(bot, user_id, initial_pot, game, reference=None):
         }
 
     config = await get_arcade_config(bot)
-    maximum_payout = int(config["maximum_payout"])
+    game_maximum = await get_game_maximum_payout(bot, game)
+    maximum_payout = min(
+        int(config["maximum_payout"]),
+        int(game_maximum),
+    )
 
     if initial_pot > maximum_payout:
         return {
@@ -153,12 +159,20 @@ async def begin_streak_round(bot, user_id, game):
     if not await streak_game_is_enabled(bot, game):
         return {
             "ok": False,
-            "error": "This game is not eligible for arcade streaks. Your existing pot is safe to cash out.",
+            "error": (
+                "This game is not eligible for arcade streaks. "
+                "Your existing pot is safe to cash out."
+            ),
         }
 
     config = await get_arcade_config(bot)
     maximum_wins = int(config["maximum_streak_wins"])
-    maximum_payout = int(config["maximum_payout"])
+
+    game_maximum = await get_game_maximum_payout(bot, game)
+    maximum_payout = min(
+        int(config["maximum_payout"]),
+        int(game_maximum),
+    )
 
     async with bot.db.pool.acquire() as conn:
         async with conn.transaction():
@@ -193,7 +207,7 @@ async def begin_streak_round(bot, user_id, game):
                     "ok": False,
                     "error": (
                         "The next streak payout would exceed the current "
-                        "arcade payout limit. Your existing pot is safe — "
+                        "game's payout limit. Your existing pot is safe — "
                         "cash out to collect it."
                     ),
                 }
@@ -221,9 +235,7 @@ async def record_streak_win(bot, user_id, streak_id):
 
     user_id = int(user_id)
     config = await get_arcade_config(bot)
-
     maximum_wins = int(config["maximum_streak_wins"])
-    maximum_payout = int(config["maximum_payout"])
 
     async with bot.db.pool.acquire() as conn:
         async with conn.transaction():
@@ -249,6 +261,21 @@ async def record_streak_win(bot, user_id, streak_id):
             current_wins = int(row["streak_wins"])
             new_pot = old_pot * multiplier
 
+            round_game = str(row["current_game"] or "").casefold()
+
+            if round_game:
+                game_maximum = await get_game_maximum_payout(
+                    bot,
+                    round_game,
+                )
+            else:
+                game_maximum = int(config["maximum_payout"])
+
+            maximum_payout = min(
+                int(config["maximum_payout"]),
+                int(game_maximum),
+            )
+
             if current_wins >= maximum_wins:
                 return {
                     "ok": False,
@@ -264,7 +291,7 @@ async def record_streak_win(bot, user_id, streak_id):
                     "ok": False,
                     "error": (
                         "The next streak payout exceeds the current "
-                        "arcade payout limit. Your current pot is preserved."
+                        "game's payout limit. Your current pot is preserved."
                     ),
                     "streak": dict(row),
                 }
@@ -364,7 +391,6 @@ async def cash_out_streak(
 ):
     """Transfer the current streak pot to the player's Credits wallet.
 
-    Save the latest known global Discord identity in the same transaction.
     Existing escrowed winnings remain cashable even if the owner later
     lowers the maximum payout or disables streaks.
     """
