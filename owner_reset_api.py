@@ -2,7 +2,8 @@
 """ONYX global player progression reset API.
 
 Resets player-owned progression only. Protected catalogs, assets, settings,
-permissions, infrastructure, and immutable transaction history are preserved.
+permissions, infrastructure, immutable credit transactions, and active
+arcade streak pots are preserved.
 
 All reset executions require:
 1. An owner-created preview.
@@ -22,9 +23,6 @@ PREVIEW_LIFETIME_MINUTES = 15
 CONFIRMATION_TEXT = "RESET ONYX PROGRESSION"
 
 
-# Every table and SQL statement is explicitly allowlisted.
-# Never accept table names or SQL from an API request.
-
 CREDIT_RESET_SQL = """
     UPDATE onyx_credit_wallet
     SET credits = 0,
@@ -43,6 +41,13 @@ PROFILE_RESET_SQL = """
         background_id = 'default',
         badge_id = 'default',
         frame_category = 'frame'
+"""
+
+TRACKER_RESET_SQL = """
+    INSERT INTO onyx_credit_tracker_state (id, reset_at)
+    VALUES (1, CURRENT_TIMESTAMP)
+    ON CONFLICT (id)
+    DO UPDATE SET reset_at = CURRENT_TIMESTAMP
 """
 
 
@@ -65,6 +70,7 @@ ACHIEVEMENT_STATEMENTS = [
     for table in ACHIEVEMENT_TABLES
 ]
 
+
 INVENTORY_TABLES = [
     "onyx_prestige_owned",
     "onyx_profile_equipped",
@@ -75,7 +81,9 @@ INVENTORY_STATEMENTS = [
     PROFILE_RESET_SQL,
 ]
 
+
 LEVEL_TABLES = [
+    "onyx_prestige_wallet",
     "onyx_global_levels",
     "onyx_xp_reward_claims",
     "onyx_xp_reward_limits",
@@ -83,32 +91,57 @@ LEVEL_TABLES = [
 ]
 
 LEVEL_STATEMENTS = [
-    f"DELETE FROM {table}"
-    for table in LEVEL_TABLES
+    "UPDATE onyx_prestige_wallet SET tokens = 0",
+    "DELETE FROM onyx_global_levels",
+    "DELETE FROM onyx_xp_reward_claims",
+    "DELETE FROM onyx_xp_reward_limits",
+    "DELETE FROM onyx_xp_reward_events",
+]
+
+
+CREDIT_TABLES = [
+    "onyx_credit_wallet",
+    "onyx_credit_tracker_state",
+]
+
+CREDIT_STATEMENTS = [
+    CREDIT_RESET_SQL,
+    TRACKER_RESET_SQL,
+]
+
+
+ARCADE_TABLES = [
+    "onyx_arcade_rounds",
+]
+
+ARCADE_STATEMENTS = [
+    "DELETE FROM onyx_arcade_rounds",
 ]
 
 
 RESET_SCOPES = {
     "credits": {
-        "label": "Credits Only",
-        "tables": [
-            "onyx_credit_wallet",
-        ],
-        "statements": [
-            CREDIT_RESET_SQL,
-        ],
+        "label": "Credits & Earnings Tracker",
+        "tables": CREDIT_TABLES,
+        "statements": CREDIT_STATEMENTS,
     },
 
     "inventory": {
-        "label": "Inventories Only",
+        "label": "Rank Card Inventories",
         "tables": INVENTORY_TABLES,
         "statements": INVENTORY_STATEMENTS,
     },
 
     "levels": {
-        "label": "Levels Only",
+        "label": "Levels, Prestige & Prestige Tokens",
         "tables": LEVEL_TABLES,
         "statements": LEVEL_STATEMENTS,
+    },
+
+    "arcade": {
+        "label": "Arcade Statistics",
+        "tables": ARCADE_TABLES,
+        "statements": ARCADE_STATEMENTS,
     },
 
     "achievements": {
@@ -124,15 +157,21 @@ RESET_SCOPES = {
     },
 
     "everything": {
-        "label": "Wipe Everything",
-        "tables": [
-            "onyx_credit_wallet",
-            "onyx_prestige_wallet",
-        ] + INVENTORY_TABLES + LEVEL_TABLES + ACHIEVEMENT_TABLES,
-        "statements": [
-            CREDIT_RESET_SQL,
-            "UPDATE onyx_prestige_wallet SET tokens = 0",
-        ] + INVENTORY_STATEMENTS + LEVEL_STATEMENTS + ACHIEVEMENT_STATEMENTS,
+        "label": "Wipe All Player Progression",
+        "tables": (
+            CREDIT_TABLES
+            + INVENTORY_TABLES
+            + LEVEL_TABLES
+            + ARCADE_TABLES
+            + ACHIEVEMENT_TABLES
+        ),
+        "statements": (
+            CREDIT_STATEMENTS
+            + INVENTORY_STATEMENTS
+            + LEVEL_STATEMENTS
+            + ARCADE_STATEMENTS
+            + ACHIEVEMENT_STATEMENTS
+        ),
     },
 }
 
@@ -157,7 +196,7 @@ validate_scope_definitions()
 
 
 async def ensure_reset_tables(conn):
-    """Create reset preview and audit tables if they do not exist."""
+    """Create reset preview, audit, and tracker-state tables."""
 
     await conn.execute("""
         CREATE TABLE IF NOT EXISTS onyx_reset_previews (
@@ -179,6 +218,15 @@ async def ensure_reset_tables(conn):
             scope_label TEXT NOT NULL,
             counts_json TEXT NOT NULL DEFAULT '{}',
             executed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    # This is a display baseline, not the transaction ledger.
+    # The underlying onyx_credit_transactions records are preserved.
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS onyx_credit_tracker_state (
+            id SMALLINT PRIMARY KEY CHECK (id = 1),
+            reset_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
     """)
 
@@ -204,7 +252,6 @@ async def get_table_counts(conn, table_names):
             counts[table_name] = None
             continue
 
-        # Names originate only from the hardcoded RESET_SCOPES allowlist.
         result = await conn.fetchval(
             f'SELECT COUNT(*) FROM public."{table_name}"'
         )
@@ -325,9 +372,10 @@ def register_reset_routes(app, require_user, bot_owner_id):
             "expires_at": expires_at.isoformat(),
             "confirmation_required": CONFIRMATION_TEXT,
             "warning": (
-                "This affects global player progression across ONYX. "
-                "Protected catalogs, assets, settings, permissions, and "
-                "transaction history are not deleted."
+                "This affects global player data. Protected catalogs, "
+                "assets, settings, permissions, reset audit history, "
+                "immutable credit transactions, and active arcade "
+                "streak pots are preserved."
             ),
         })
 
@@ -366,8 +414,6 @@ def register_reset_routes(app, require_user, bot_owner_id):
         async with request.app["db"].acquire() as conn:
             await ensure_reset_tables(conn)
 
-            # Any exception inside this block rolls back the reset,
-            # audit entry, and preview execution marker together.
             async with conn.transaction():
                 preview = await conn.fetchrow("""
                     SELECT preview_id, actor_id, scope,
@@ -419,7 +465,6 @@ def register_reset_routes(app, require_user, bot_owner_id):
                         status=400,
                     )
 
-                # Recount immediately before the reset.
                 counts = await get_table_counts(
                     conn,
                     RESET_SCOPES[scope]["tables"],
