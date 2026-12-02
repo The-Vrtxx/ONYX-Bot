@@ -641,7 +641,7 @@ class ArcadeManager:
                         interaction,
                         view,
                         "win",
-                        wager * 2,
+                        int(wager * view.rules["natural_blackjack_return"]),
                         "🌟 **Natural Blackjack!** You won this streak round.",
                     )
                     return
