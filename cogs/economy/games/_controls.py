@@ -1,35 +1,42 @@
 """ONYX Arcade runtime controls.
 
-Reads global arcade settings configured through the owner website.
-Settings are checked when a new game or streak round begins.
+Step 1 configuration foundation:
+- Backward-compatible global settings.
+- Independent per-game settings.
+- Crash is permanently excluded from streaks.
+- No player/economy tables are modified.
 """
-
 import json
 
+GAME_NAMES = (
+    "blackjack", "baccarat", "slots", "dice",
+    "betflip", "mines", "roulette", "crash",
+)
+
+DEFAULT_GAME_CONFIG = {
+    "enabled": True,
+    "minimum_wager": 1,
+    "maximum_wager": 1_000_000,
+    "maximum_payout": 2_000_000,
+    "cooldown_seconds": 0,
+    "rules": {},
+    "odds": {},
+}
 
 DEFAULT_CONFIG = {
+    "schema_version": 2,
     "enabled": True,
-    "games": {
-        "blackjack": True,
-        "slots": True,
-        "dice": True,
-        "betflip": True,
-        "mines": True,
-        "roulette": True,
-        "crash": True,
-        "baccarat": True,
+    "games": {name: True for name in GAME_NAMES},
+    "game_settings": {
+        name: dict(DEFAULT_GAME_CONFIG) for name in GAME_NAMES
     },
     "streaks_enabled": True,
     "streak_games": {
-        "blackjack": True,
-        "slots": True,
-        "dice": True,
-        "betflip": True,
-        "mines": True,
-        "roulette": True,
-        "crash": False,
-        "baccarat": True,
+        "blackjack": True, "baccarat": True, "slots": True,
+        "dice": True, "betflip": True, "mines": True,
+        "roulette": True, "crash": False,
     },
+    # Legacy global controls retained for older website clients and callers.
     "minimum_wager": 1,
     "maximum_wager": 1_000_000,
     "maximum_payout": 2_000_000,
@@ -37,8 +44,86 @@ DEFAULT_CONFIG = {
 }
 
 
+def _as_dict(raw):
+    if isinstance(raw, dict):
+        return dict(raw)
+    try:
+        parsed = json.loads(raw or "{}")
+        return parsed if isinstance(parsed, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def normalize_config(raw):
+    """Return schema v2 config while preserving legacy saved settings."""
+    stored = _as_dict(raw)
+    result = {
+        **DEFAULT_CONFIG,
+        "games": dict(DEFAULT_CONFIG["games"]),
+        "game_settings": {
+            name: dict(DEFAULT_GAME_CONFIG) for name in GAME_NAMES
+        },
+        "streak_games": dict(DEFAULT_CONFIG["streak_games"]),
+    }
+
+    for key in (
+        "enabled", "streaks_enabled", "minimum_wager",
+        "maximum_wager", "maximum_payout", "maximum_streak_wins",
+    ):
+        if key in stored:
+            result[key] = stored[key]
+
+    old_games = stored.get("games", {})
+    if isinstance(old_games, dict):
+        for name in GAME_NAMES:
+            if isinstance(old_games.get(name), bool):
+                result["games"][name] = old_games[name]
+
+    old_streaks = stored.get("streak_games", {})
+    if isinstance(old_streaks, dict):
+        for name in GAME_NAMES:
+            if isinstance(old_streaks.get(name), bool):
+                result["streak_games"][name] = old_streaks[name]
+
+    # Convert existing global wager values into defaults for each game.
+    legacy_limits = {
+        "minimum_wager": result["minimum_wager"],
+        "maximum_wager": result["maximum_wager"],
+        "maximum_payout": result["maximum_payout"],
+    }
+    for name in GAME_NAMES:
+        result["game_settings"][name].update(legacy_limits)
+
+    # Merge per-game settings over migrated legacy defaults.
+    saved_per_game = stored.get("game_settings", {})
+    if isinstance(saved_per_game, dict):
+        for name in GAME_NAMES:
+            saved = saved_per_game.get(name, {})
+            if not isinstance(saved, dict):
+                continue
+            target = result["game_settings"][name]
+            for key in ("enabled", "minimum_wager", "maximum_wager",
+                        "maximum_payout", "cooldown_seconds"):
+                if key in saved:
+                    target[key] = saved[key]
+            for key in ("rules", "odds"):
+                if isinstance(saved.get(key), dict):
+                    target[key] = dict(saved[key])
+
+    # The legacy games toggle and new per-game toggle must both allow play.
+    for name in GAME_NAMES:
+        result["game_settings"][name]["enabled"] = bool(
+            result["games"][name]
+            and result["game_settings"][name]["enabled"]
+        )
+
+    result["schema_version"] = 2
+    result["streak_games"]["crash"] = False
+    return result
+
+
 async def ensure_arcade_control_tables(pool):
-    """Ensure the website-controlled arcade settings table exists."""
+    """Ensure the shared owner-controlled arcade settings table exists."""
     async with pool.acquire() as conn:
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS onyx_arcade_control (
@@ -55,124 +140,83 @@ async def ensure_arcade_control_tables(pool):
         """, json.dumps(DEFAULT_CONFIG))
 
 
-def normalize_config(raw):
-    """Return a complete, validated configuration."""
-    try:
-        if isinstance(raw, dict):
-            stored = dict(raw)
-        else:
-            stored = json.loads(raw or "{}")
-    except (TypeError, ValueError):
-        stored = {}
-
-    config = dict(DEFAULT_CONFIG)
-
-    for key in (
-        "enabled",
-        "streaks_enabled",
-        "minimum_wager",
-        "maximum_wager",
-        "maximum_payout",
-        "maximum_streak_wins",
-    ):
-        if key in stored:
-            config[key] = stored[key]
-
-    stored_games = stored.get("games", {})
-    config["games"] = {
-        game: (
-            stored_games.get(game, True)
-            if isinstance(stored_games, dict)
-            else True
-        )
-        for game in DEFAULT_CONFIG["games"]
-    }
-
-    stored_streak_games = stored.get("streak_games", {})
-    config["streak_games"] = {
-        game: (
-            bool(stored_streak_games.get(game, DEFAULT_CONFIG["streak_games"][game]))
-            if isinstance(stored_streak_games, dict)
-            else DEFAULT_CONFIG["streak_games"][game]
-        )
-        for game in DEFAULT_CONFIG["streak_games"]
-    }
-
-    # Security rule: Crash is never streak-eligible, regardless of
-    # stale database values or website/API payloads.
-    config["streak_games"]["crash"] = False
-    return config
-
-
 async def get_arcade_config(bot):
-    """Retrieve the latest arcade settings from PostgreSQL."""
+    """Retrieve the latest normalized arcade settings from PostgreSQL."""
     if getattr(bot.db, "backend", None) != "postgres":
         return normalize_config(DEFAULT_CONFIG)
 
     pool = bot.db.pool
     await ensure_arcade_control_tables(pool)
-
     async with pool.acquire() as conn:
         row = await conn.fetchrow("""
-            SELECT config
-            FROM onyx_arcade_control
-            WHERE id=1
+            SELECT config FROM onyx_arcade_control WHERE id=1
         """)
+    return normalize_config(row["config"] if row else DEFAULT_CONFIG)
 
-    if not row:
-        return normalize_config(DEFAULT_CONFIG)
 
-    return normalize_config(row["config"])
+def get_game_settings(config, game):
+    """Get a normalized per-game settings object."""
+    config = normalize_config(config)
+    name = str(game).casefold()
+    if name not in GAME_NAMES:
+        raise ValueError(f"Unknown arcade game: {name}")
+    return config["game_settings"][name]
 
 
 async def game_is_enabled(bot, game):
-    """Check whether a particular game can accept new rounds."""
     config = await get_arcade_config(bot)
-    game = str(game).casefold()
-    return bool(config["enabled"] and config["games"].get(game, False))
+    name = str(game).casefold()
+    settings = config["game_settings"].get(name, {})
+    return bool(config["enabled"] and settings.get("enabled", False))
 
 
 async def streaks_are_enabled(bot):
-    """Check whether players can start or continue streaks globally."""
     config = await get_arcade_config(bot)
     return bool(config["enabled"] and config["streaks_enabled"])
 
 
 async def streak_game_is_enabled(bot, game):
-    """Check global, game, and per-game streak eligibility."""
     config = await get_arcade_config(bot)
-    game = str(game).casefold()
+    name = str(game).casefold()
     return bool(
-        config["enabled"]
+        name != "crash"
+        and config["enabled"]
         and config["streaks_enabled"]
-        and config["games"].get(game, False)
-        and config["streak_games"].get(game, False)
-        and game != "crash"
+        and config["game_settings"].get(name, {}).get("enabled", False)
+        and config["streak_games"].get(name, False)
     )
 
 
-async def validate_wager(bot, amount):
-    """Validate a new wager against website-controlled limits."""
+async def validate_wager(bot, amount, game=None):
+    """Validate wager against per-game limits, falling back to legacy limits."""
     try:
+        if isinstance(amount, bool):
+            raise ValueError
         amount = int(amount)
     except (TypeError, ValueError):
         return {"ok": False, "error": "Enter a valid wager amount."}
 
     config = await get_arcade_config(bot)
-
     if not config["enabled"]:
         return {"ok": False, "error": "The ONYX Arcade is currently disabled."}
 
-    minimum = int(config["minimum_wager"])
-    maximum = int(config["maximum_wager"])
+    if game is None:
+        # Compatibility path for callers not yet passing a game name.
+        minimum = int(config["minimum_wager"])
+        maximum = int(config["maximum_wager"])
+    else:
+        name = str(game).casefold()
+        settings = config["game_settings"].get(name)
+        if not settings or not settings.get("enabled", False):
+            return {"ok": False, "error": f"ONYX {name.title()} is currently disabled."}
+        minimum = int(settings["minimum_wager"])
+        maximum = int(settings["maximum_wager"])
 
     if amount < minimum or amount > maximum:
+        label = f"{game.title()} " if game else "Arcade "
         return {
             "ok": False,
-            "error": (
-                f"Arcade wagers must be between "
-                f"{minimum:,} and {maximum:,} Credits."
-            ),
+            "error": f"{label}wagers must be between {minimum:,} and {maximum:,} Credits.",
         }
 
     return {"ok": True, "amount": amount, "config": config}
