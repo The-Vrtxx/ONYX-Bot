@@ -18,10 +18,24 @@ from cogs.economy.games._controls import (
     get_arcade_config,
     game_is_enabled,
     validate_wager,
+    get_game_maximum_payout,
 )
 
 
 COLOR = discord.Color.from_rgb(25, 190, 190)
+ARCADE_GAMES = {
+    "blackjack", "slots", "dice", "betflip",
+    "mines", "roulette", "crash", "baccarat",
+}
+
+
+def _game_from_source(source):
+    """Resolve a game name from ledger source identifiers."""
+    source_name = str(source).casefold()
+    for game in ARCADE_GAMES:
+        if source_name == game or source_name.startswith(f"{game}_"):
+            return game
+    return None
 
 
 def money(amount):
@@ -45,7 +59,6 @@ async def get_balance(bot, user_id):
     """Get the current global Credits balance."""
     async with bot.db.pool.acquire() as conn:
         wallet = await get_credit_balance(conn, user_id)
-
     return int(wallet["credits"])
 
 
@@ -56,91 +69,37 @@ async def balance_line(bot, user_id):
 
 
 async def place_wager(bot, user_id, amount, source):
-    """Validate and deduct an arcade wager using website Arcade Controls.
-
-    The legacy onyx_economy_settings min_bet/max_bet columns are
-    intentionally not applied here. Those old defaults (10–100,000)
-    were silently overriding the newer website-controlled Arcade limits.
-    The global economy enabled flag is still respected.
-    """
-
+    """Validate and deduct a wager using that game's live owner controls."""
     try:
+        if isinstance(amount, bool):
+            raise ValueError
         amount = int(amount)
     except (TypeError, ValueError):
-        return {
-            "ok": False,
-            "error": "Enter a valid wager amount.",
-        }
+        return {"ok": False, "error": "Enter a valid wager amount."}
 
     if amount <= 0 or amount > MAX_CREDITS:
-        return {
-            "ok": False,
-            "error": "Enter a valid positive wager.",
-        }
+        return {"ok": False, "error": "Enter a valid positive wager."}
 
-    source_name = str(source).casefold()
+    game = _game_from_source(source)
+    if not game:
+        return {"ok": False, "error": "This arcade game is not recognized."}
 
-    supported_games = {
-        "blackjack",
-        "slots",
-        "dice",
-        "betflip",
-        "mines",
-        "roulette",
-        "crash",
-        "baccarat",
-    }
-
-    # Normal wagers use names such as blackjack_wager.
-    game = source_name.removesuffix("_wager")
-
-    # Additional Blackjack wagers use names such as:
-    # blackjack_split, blackjack_double, blackjack_insurance.
-    if game not in supported_games:
-        game = next(
-            (
-                name
-                for name in supported_games
-                if source_name.startswith(f"{name}_")
-            ),
-            None,
-        )
-
-    if not game or game not in supported_games:
-        return {
-            "ok": False,
-            "error": "This arcade game is not recognized.",
-        }
-
-    if not await game_is_enabled(bot, game):
-        return {
-            "ok": False,
-            "error": f"ONYX {game.title()} is currently disabled.",
-        }
-
-    validation = await validate_wager(bot, amount)
-
+    validation = await validate_wager(bot, amount, game=game)
     if not validation.get("ok"):
         return validation
 
     async with bot.db.pool.acquire() as conn:
         async with conn.transaction():
-            # Keep the legacy economy master switch, but do not apply its
-            # obsolete min_bet/max_bet columns to arcade wagers.
+            # Retain the existing economy master switch; its legacy bet
+            # columns intentionally do not override Arcade Controls.
             settings = await conn.fetchrow("""
                 SELECT enabled
                 FROM onyx_economy_settings
                 WHERE id=1
             """)
-
             if not settings or not settings["enabled"]:
-                return {
-                    "ok": False,
-                    "error": "The ONYX economy is disabled.",
-                }
+                return {"ok": False, "error": "The ONYX economy is disabled."}
 
-            # validate_wager() has already enforced the live website
-            # minimum_wager and maximum_wager values.
             return await spend_credits(
                 conn,
                 user_id,
@@ -159,16 +118,20 @@ async def pay_out(
     display_name=None,
     username=None,
 ):
-    """Pay winnings and record the member's latest known Discord identity."""
+    """Pay winnings using the payout ceiling for the originating game.
 
-    amount = int(amount)
+    Refunds and pushes return the player's own wager and are not blocked by
+    a later payout-limit change. Other game payouts use that game's ceiling.
+    """
+    try:
+        if isinstance(amount, bool):
+            raise ValueError
+        amount = int(amount)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "Payout must be a valid amount."}
 
     if amount <= 0:
-        return {
-            "ok": False,
-            "error": "Payout must be positive.",
-        }
-
+        return {"ok": False, "error": "Payout must be positive."}
     if amount > MAX_CREDITS:
         return {
             "ok": False,
@@ -176,16 +139,25 @@ async def pay_out(
         }
 
     source_name = str(source).casefold()
-
     is_return = (
         source_name.endswith("_refund")
         or source_name.endswith("_push")
     )
 
-    if not is_return:
+    game = _game_from_source(source)
+    if not is_return and game:
+        maximum_payout = await get_game_maximum_payout(bot, game)
+        if amount > maximum_payout:
+            return {
+                "ok": False,
+                "error": (
+                    f"This {game.title()} payout exceeds its current "
+                    f"maximum of {maximum_payout:,} Credits."
+                ),
+            }
+    elif not is_return and not game:
         config = await get_arcade_config(bot)
         maximum_payout = int(config["maximum_payout"])
-
         if amount > maximum_payout:
             return {
                 "ok": False,
@@ -206,7 +178,6 @@ async def pay_out(
                     display_name=display_name,
                     username=username,
                 )
-
                 return await grant_credits(
                     conn,
                     user_id,
@@ -215,12 +186,8 @@ async def pay_out(
                     description="ONYX Arcade payout",
                     reference_id=reference,
                 )
-
             except ValueError as error:
-                return {
-                    "ok": False,
-                    "error": str(error),
-                }
+                return {"ok": False, "error": str(error)}
 
 
 class PlayerView(discord.ui.View):
@@ -237,69 +204,51 @@ class PlayerView(discord.ui.View):
         streak_id=None,
     ):
         super().__init__(timeout=timeout)
-
         self.bot = bot
         self.user_id = int(user_id)
         self.bet = int(bet)
         self.game = str(game)
         self.reference = str(reference)
-
-        self.streak_id = (
-            str(streak_id)
-            if streak_id is not None
-            else None
-        )
-
+        self.streak_id = str(streak_id) if streak_id is not None else None
         self.finished = False
         self.settling = False
 
     async def interaction_check(self, interaction):
         """Prevent other members from using another player's game."""
-
         if interaction.user.id != self.user_id:
             await interaction.response.send_message(
                 "This game belongs to another player.",
                 ephemeral=True,
             )
             return False
-
         if self.finished or self.settling:
             await interaction.response.send_message(
                 "This game has already ended or is being settled.",
                 ephemeral=True,
             )
             return False
-
+        # A game already paid for is allowed to finish if the owner disables
+        # new wagers mid-round. New rounds are blocked in place_wager().
         return True
 
     async def current_balance_text(self):
-        return await balance_line(
-            self.bot,
-            self.user_id,
-        )
+        return await balance_line(self.bot, self.user_id)
 
     def disable_controls(self):
         """Disable every button in this game."""
-
         for child in self.children:
             child.disabled = True
 
     async def refund(self):
         """Refund a normal wager or release an unfinished streak round."""
-
         if self.finished or self.settling:
             return
-
         self.settling = True
-
         try:
             if self.streak_id:
                 await cancel_streak_round(
-                    self.bot,
-                    self.user_id,
-                    self.streak_id,
+                    self.bot, self.user_id, self.streak_id
                 )
-
                 self.finished = True
                 self.disable_controls()
                 return
@@ -310,28 +259,17 @@ class PlayerView(discord.ui.View):
                 self.bet,
                 f"{self.game}_refund",
                 f"{self.reference}:refund",
-                display_name=getattr(
-                    self,
-                    "display_name",
-                    None,
-                ),
-                username=getattr(
-                    self,
-                    "username",
-                    None,
-                ),
+                display_name=getattr(self, "display_name", None),
+                username=getattr(self, "username", None),
             )
-
             if result and result.get("ok"):
                 self.finished = True
                 self.disable_controls()
-
         finally:
             self.settling = False
 
     async def on_timeout(self):
         """Refund or release an unfinished game when the controls expire."""
-
         try:
             await self.refund()
         except Exception:
