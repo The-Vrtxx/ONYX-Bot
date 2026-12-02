@@ -1,3 +1,4 @@
+
 """Shared utilities for the ONYX global economy and arcade games."""
 
 import uuid
@@ -90,8 +91,6 @@ async def place_wager(bot, user_id, amount, source):
 
     async with bot.db.pool.acquire() as conn:
         async with conn.transaction():
-            # Retain the existing economy master switch; its legacy bet
-            # columns intentionally do not override Arcade Controls.
             settings = await conn.fetchrow("""
                 SELECT enabled
                 FROM onyx_economy_settings
@@ -118,21 +117,27 @@ async def pay_out(
     display_name=None,
     username=None,
 ):
-    """Pay winnings using the payout ceiling for the originating game.
+    """Pay a game result, limiting winnings to the active payout ceiling.
 
-    Refunds and pushes return the player's own wager and are not blocked by
-    a later payout-limit change. Other game payouts use that game's ceiling.
+    Refunds and pushes return the player's own wager and are exempt from
+    payout ceilings. Normal winnings are capped rather than rejected, so
+    a valid game result cannot become an unpaid payout just because the
+    configured ceiling is lower than the calculated result.
+
+    The returned result includes requested_amount, paid_amount, and
+    capped so callers can display the actual amount when needed.
     """
     try:
         if isinstance(amount, bool):
             raise ValueError
-        amount = int(amount)
+        requested_amount = int(amount)
     except (TypeError, ValueError):
         return {"ok": False, "error": "Payout must be a valid amount."}
 
-    if amount <= 0:
+    if requested_amount <= 0:
         return {"ok": False, "error": "Payout must be positive."}
-    if amount > MAX_CREDITS:
+
+    if requested_amount > MAX_CREDITS:
         return {
             "ok": False,
             "error": "Payout exceeds the maximum Credits limit.",
@@ -144,28 +149,27 @@ async def pay_out(
         or source_name.endswith("_push")
     )
 
+    amount = requested_amount
+    maximum_payout = None
+
     game = _game_from_source(source)
+
     if not is_return and game:
-        maximum_payout = await get_game_maximum_payout(bot, game)
-        if amount > maximum_payout:
-            return {
-                "ok": False,
-                "error": (
-                    f"This {game.title()} payout exceeds its current "
-                    f"maximum of {maximum_payout:,} Credits."
-                ),
-            }
+        maximum_payout = int(
+            await get_game_maximum_payout(bot, game)
+        )
+        amount = min(amount, maximum_payout)
+
     elif not is_return and not game:
         config = await get_arcade_config(bot)
         maximum_payout = int(config["maximum_payout"])
-        if amount > maximum_payout:
-            return {
-                "ok": False,
-                "error": (
-                    "This payout exceeds the current ONYX Arcade "
-                    "maximum payout limit."
-                ),
-            }
+        amount = min(amount, maximum_payout)
+
+    if amount <= 0:
+        return {
+            "ok": False,
+            "error": "The configured payout limit does not allow this payout.",
+        }
 
     reference = str(reference or uuid.uuid4().hex)
 
@@ -178,7 +182,8 @@ async def pay_out(
                     display_name=display_name,
                     username=username,
                 )
-                return await grant_credits(
+
+                result = await grant_credits(
                     conn,
                     user_id,
                     amount,
@@ -186,6 +191,20 @@ async def pay_out(
                     description="ONYX Arcade payout",
                     reference_id=reference,
                 )
+
+                if not result or not result.get("ok"):
+                    return result or {
+                        "ok": False,
+                        "error": "The payout could not be processed.",
+                    }
+
+                result["requested_amount"] = requested_amount
+                result["paid_amount"] = amount
+                result["capped"] = amount < requested_amount
+                result["maximum_payout"] = maximum_payout
+
+                return result
+
             except ValueError as error:
                 return {"ok": False, "error": str(error)}
 
@@ -221,14 +240,14 @@ class PlayerView(discord.ui.View):
                 ephemeral=True,
             )
             return False
+
         if self.finished or self.settling:
             await interaction.response.send_message(
                 "This game has already ended or is being settled.",
                 ephemeral=True,
             )
             return False
-        # A game already paid for is allowed to finish if the owner disables
-        # new wagers mid-round. New rounds are blocked in place_wager().
+
         return True
 
     async def current_balance_text(self):
@@ -243,11 +262,15 @@ class PlayerView(discord.ui.View):
         """Refund a normal wager or release an unfinished streak round."""
         if self.finished or self.settling:
             return
+
         self.settling = True
+
         try:
             if self.streak_id:
                 await cancel_streak_round(
-                    self.bot, self.user_id, self.streak_id
+                    self.bot,
+                    self.user_id,
+                    self.streak_id,
                 )
                 self.finished = True
                 self.disable_controls()
@@ -262,9 +285,11 @@ class PlayerView(discord.ui.View):
                 display_name=getattr(self, "display_name", None),
                 username=getattr(self, "username", None),
             )
+
             if result and result.get("ok"):
                 self.finished = True
                 self.disable_controls()
+
         finally:
             self.settling = False
 
