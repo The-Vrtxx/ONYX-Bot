@@ -254,8 +254,6 @@ class XPRewards(commands.Cog):
             if amount <= 0:
                 return False
 
-        # Claim the event key first. Concurrent attempts using the
-        # same event key cannot both proceed.
         inserted = await self.bot.db.fetchone(
             """
             INSERT INTO onyx_xp_reward_events
@@ -279,8 +277,6 @@ class XPRewards(commands.Cog):
         reserved_amount = 0
 
         try:
-            # Reserve daily-cap space only after successfully claiming
-            # the unique event key.
             if daily_cap is not None:
                 await self.bot.db.execute(
                     """
@@ -301,8 +297,6 @@ class XPRewards(commands.Cog):
 
                 reserved_amount = amount
 
-            # If this fails, the event key and cap reservation are
-            # rolled back so a future attempt can retry.
             await levels.add_xp(user_id, amount)
 
             return True
@@ -368,6 +362,42 @@ class XPRewards(commands.Cog):
                 f"The **{label} XP reward** is currently set to 0."
             )
 
+        # Check whether this period already has a completed claim receipt.
+        existing_claim = await self.bot.db.fetchone(
+            """
+            SELECT user_id
+            FROM onyx_xp_reward_claims
+            WHERE user_id=? AND reward_key=? AND period_key=?
+            """,
+            (user_id, reward_key, period_key),
+        )
+
+        if existing_claim:
+            return await ctx.send(
+                f"You have already claimed your **{label} XP** reward "
+                f"for this period."
+            )
+
+        awarded = await self.apply_double_xp(
+            amount,
+            settings,
+        )
+
+        # The stable key is committed atomically with the XP update.
+        # A retry after a crash cannot award the same XP twice.
+        event_key = (
+            f"period-reward:{user_id}:{reward_key}:{period_key}"
+        )
+
+        await levels.add_xp(
+            user_id,
+            awarded,
+            event_key=event_key,
+        )
+
+        # Save the claim receipt after the XP transaction. If this insert
+        # fails, the next attempt uses the same event key and safely
+        # completes the claim without adding XP again.
         inserted = await self.bot.db.fetchone(
             """
             INSERT INTO onyx_xp_reward_claims
@@ -384,13 +414,6 @@ class XPRewards(commands.Cog):
                 f"You have already claimed your **{label} XP** reward "
                 f"for this period."
             )
-
-        awarded = await self.apply_double_xp(
-            amount,
-            settings,
-        )
-
-        await levels.add_xp(user_id, awarded)
 
         await ctx.send(
             f"🎉 {ctx.author.mention}, you claimed your **{label} reward!**\n"
