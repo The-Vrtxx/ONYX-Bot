@@ -106,6 +106,12 @@ class XPRewards(commands.Cog):
     ):
         """Build display-ready details from the committed progression."""
 
+        from cogs.leveling.levels import (
+            MAX_LEVEL,
+            MAX_MASTER_LEVEL,
+            xp_needed,
+        )
+
         master_mode = bool(new_row["master_mode"])
         level = int(new_row["level"])
         master_level = int(new_row["master_level"])
@@ -114,13 +120,13 @@ class XPRewards(commands.Cog):
 
         if master_mode:
             progress_level = master_level
-            at_cap = master_level >= levels.MAX_MASTER_LEVEL
+            at_cap = master_level >= MAX_MASTER_LEVEL
         else:
             progress_level = level
-            at_cap = level >= levels.MAX_LEVEL
+            at_cap = level >= MAX_LEVEL
 
         required_xp = (
-            0 if at_cap else int(levels.xp_needed(progress_level))
+            0 if at_cap else int(xp_needed(progress_level))
         )
 
         if master_mode:
@@ -129,9 +135,6 @@ class XPRewards(commands.Cog):
             rank_text = f"Prestige {prestige} • Level {level}"
         else:
             rank_text = f"Level {level}"
-
-        old_level = int(old_row["level"])
-        old_master_level = int(old_row["master_level"])
 
         return {
             "awarded": True,
@@ -146,8 +149,8 @@ class XPRewards(commands.Cog):
             "gained_levels": int(gained_levels),
             "rank_text": rank_text,
             "at_cap": at_cap,
-            "old_level": old_level,
-            "old_master_level": old_master_level,
+            "old_level": int(old_row["level"]),
+            "old_master_level": int(old_row["master_level"]),
         }
 
     async def award_activity(
@@ -161,8 +164,8 @@ class XPRewards(commands.Cog):
         """Atomically award activity XP and return committed award details.
 
         Returns False when disabled, capped, or already awarded.
-        Successful awards return a dictionary containing the actual amount
-        and the player's updated global progression.
+        Successful arcade awards return a dictionary containing the actual
+        amount and the player's updated global progression.
         """
 
         user_id = int(user_id)
@@ -258,8 +261,6 @@ class XPRewards(commands.Cog):
                         return False
 
                     # Reserve the daily allowance atomically.
-                    # PostgreSQL and SQLite both evaluate the WHERE condition
-                    # as part of the conflicting-row update.
                     if cap is not None:
                         reserved = await tx.fetchone(
                             """
