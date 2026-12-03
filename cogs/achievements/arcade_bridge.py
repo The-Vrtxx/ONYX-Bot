@@ -1,5 +1,12 @@
 
-"""Connect settled arcade rounds to ONYX background achievements."""
+"""Connect settled arcade rounds to ONYX background achievements.
+
+Crash is deliberately excluded from streak mechanics:
+- Crash rounds never increase win or loss streaks.
+- A Crash round resets the current eligible-game streak.
+- Crash rounds never count toward comeback streak requirements.
+- Crash rounds still count toward normal arcade statistics and achievements.
+"""
 
 import logging
 
@@ -11,6 +18,8 @@ from cogs.achievements.engine import (
 )
 
 log = logging.getLogger(__name__)
+
+STREAK_EXCLUDED_GAMES = {"crash"}
 
 
 async def resolve_user(bot, user_id):
@@ -43,11 +52,16 @@ async def record_arcade_result(
     """Record a completed arcade round and evaluate achievements."""
     db = bot.db
     uid = int(user_id)
-    game = str(game).casefold()
-    outcome = str(outcome).casefold()
+    game = str(game or "").casefold().strip()
+    outcome = str(outcome or "").casefold().strip()
     wager = int(wager or 0)
     payout = int(payout or 0)
 
+    is_crash = game in STREAK_EXCLUDED_GAMES
+    is_win = outcome == "win"
+    is_loss = outcome == "loss"
+
+    # General arcade statistics always include Crash.
     await add_metric(db, uid, "arcade_games")
     await add_metric(db, uid, "arcade_wagered", wager)
     await add_metric(db, uid, "arcade_total_payout", payout)
@@ -62,7 +76,7 @@ async def record_arcade_result(
         max(current_biggest, payout),
     )
 
-    
+    # Track unique games and whether the player has ever won each game.
     await db.execute(
         """
         INSERT INTO onyx_achievement_arcade_games
@@ -75,9 +89,8 @@ async def record_arcade_result(
             ELSE onyx_achievement_arcade_games.won
         END
         """,
-        (uid, game, 1 if outcome == "win" else 0),
+        (uid, game, 1 if is_win else 0),
     )
-
 
     row = await db.fetchone(
         """
@@ -87,7 +100,9 @@ async def record_arcade_result(
         """,
         (uid,),
     )
-    await set_metric(db, uid, "arcade_unique_games", row["n"])
+    await set_metric(
+        db, uid, "arcade_unique_games", int(row["n"] or 0)
+    )
 
     row = await db.fetchone(
         """
@@ -97,11 +112,20 @@ async def record_arcade_result(
         """,
         (uid,),
     )
-    await set_metric(db, uid, "arcade_unique_won_games", row["n"])
+    await set_metric(
+        db, uid, "arcade_unique_won_games", int(row["n"] or 0)
+    )
 
-    if outcome == "win":
+    # All wins count toward the general win total, including Crash.
+    if is_win:
         await add_metric(db, uid, "arcade_wins")
 
+    # Crash never participates in streak or comeback mechanics.
+    if is_crash:
+        await set_metric(db, uid, "arcade_current_win_streak", 0)
+        await set_metric(db, uid, "arcade_current_loss_streak", 0)
+
+    elif is_win:
         streak = await get_metric(
             db, uid, "arcade_current_win_streak"
         ) + 1
@@ -118,16 +142,22 @@ async def record_arcade_result(
             max(streak, best_streak),
         )
 
-        if await get_metric(db, uid, "arcade_current_loss_streak") >= 5:
+        previous_losses = await get_metric(
+            db, uid, "arcade_current_loss_streak"
+        )
+
+        if previous_losses >= 5:
             await add_metric(db, uid, "arcade_comeback_wins")
 
         await set_metric(db, uid, "arcade_current_loss_streak", 0)
 
-    elif outcome == "loss":
+    elif is_loss:
         await add_metric(db, uid, "arcade_current_loss_streak")
         await set_metric(db, uid, "arcade_current_win_streak", 0)
 
-    if wager and payout >= wager * 2:
+    # This is a record of the round's payout-to-wager ratio.
+    # It does not modify payouts or grant a streak bonus.
+    if wager > 0 and payout >= wager * 2:
         current_multiplier = await get_metric(
             db, uid, "arcade_best_payout_multiplier_x100"
         )
@@ -140,7 +170,6 @@ async def record_arcade_result(
             max(current_multiplier, new_multiplier),
         )
 
-    # Resolve the member so newly unlocked achievements can be sent privately.
     user = await resolve_user(bot, uid)
 
     await evaluate(
