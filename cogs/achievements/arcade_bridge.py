@@ -23,7 +23,8 @@ STREAK_EXCLUDED_GAMES = {"crash"}
 
 
 async def resolve_user(bot, user_id):
-    """Find the Discord user needed for a private unlock notification."""
+    """Find the Discord user needed for private unlock notifications."""
+
     user = bot.get_user(int(user_id))
 
     if user is not None:
@@ -50,6 +51,7 @@ async def record_arcade_result(
     reference=None,
 ):
     """Record a completed arcade round and evaluate achievements."""
+
     db = bot.db
     uid = int(user_id)
     game = str(game or "").casefold().strip()
@@ -155,8 +157,8 @@ async def record_arcade_result(
         await add_metric(db, uid, "arcade_current_loss_streak")
         await set_metric(db, uid, "arcade_current_win_streak", 0)
 
-    # This is a record of the round's payout-to-wager ratio.
-    # It does not modify payouts or grant a streak bonus.
+    # Track payout ratio only. This does not modify payouts or grant
+    # streak bonuses.
     if wager > 0 and payout >= wager * 2:
         current_multiplier = await get_metric(
             db, uid, "arcade_best_payout_multiplier_x100"
@@ -172,9 +174,27 @@ async def record_arcade_result(
 
     user = await resolve_user(bot, uid)
 
+    # Evaluate regular achievements.
     await evaluate(
         bot,
         uid,
         member=user,
         source="arcade",
     )
+
+    # Evaluate hidden arcade milestones after all metrics are updated.
+    if user is not None:
+        try:
+            from cogs.achievements.secrets import (
+                evaluate_secret_metrics,
+            )
+
+            await evaluate_secret_metrics(
+                bot,
+                user,
+                source="arcade",
+            )
+        except Exception:
+            log.exception(
+                "Could not evaluate ONYX hidden arcade achievements."
+            )
