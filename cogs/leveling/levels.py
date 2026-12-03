@@ -8,6 +8,7 @@ settings tables are intentionally left untouched for backwards compatibility.
 
 import asyncio
 import json
+import logging
 import random
 import time
 
@@ -15,6 +16,8 @@ import discord
 from discord.ext import commands
 
 from profile_card_renderer import render_onyx_profile_card as render_shared_profile_card
+
+log = logging.getLogger(__name__)
 
 COLOR = discord.Color.from_rgb(25, 190, 190)
 
@@ -512,6 +515,27 @@ class Levels(commands.Cog):
         )
         return dict(row) if row is not None else {}
 
+    async def sync_achievement_progress(self, user_id: int):
+        """Immediately sync global level and Prestige achievements."""
+        try:
+            from cogs.achievements.secrets import sync_level_progress
+
+            user = self.bot.get_user(int(user_id))
+            if user is None:
+                user = await self.bot.fetch_user(int(user_id))
+
+            await sync_level_progress(
+                self.bot,
+                user,
+                source="leveling_update",
+            )
+
+        except Exception:
+            log.exception(
+                "Failed to sync achievement progression for user %s",
+                user_id,
+            )
+
     async def apply_prestige(self, user_id: int) -> bool:
         if not await self.feature_enabled("prestige"):
             return False
@@ -552,6 +576,8 @@ class Levels(commands.Cog):
                     """,
                     (user_id,),
                 )
+
+            await self.sync_achievement_progress(user_id)
             return True
 
     async def add_xp(self, user_id: int, amount: int):
@@ -590,6 +616,10 @@ class Levels(commands.Cog):
                 (xp, level, master_level, amount, user_id),
             )
             new = await self.profile(user_id)
+
+            if gained_levels:
+                await self.sync_achievement_progress(user_id)
+
             return old, new, gained_levels
 
     async def announce_level_up(self, message, new_row):
