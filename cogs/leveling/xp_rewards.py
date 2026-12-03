@@ -16,6 +16,10 @@ from discord.ext import commands, tasks
 log = logging.getLogger(__name__)
 
 
+class DailyCapReached(Exception):
+    """Raised when an activity reward would exceed its daily XP cap."""
+
+
 def utc_day():
     return datetime.now(timezone.utc).date().isoformat()
 
@@ -153,98 +157,89 @@ class XPRewards(commands.Cog):
             raise ValueError("Activity event_key cannot be blank.")
 
         amount = await self.apply_double_xp(base_amount, settings)
+
         period_key = utc_day() if daily_cap is not None else None
+        cap = max(0, int(daily_cap)) if daily_cap is not None else None
 
-        # Lock ordering is consistent: acquire the XP lock before opening
-        # the transaction, then use only transaction-bound DB operations.
+        if cap is not None:
+            amount = min(amount, cap)
+
+            if amount <= 0:
+                return False
+
+        # Consistent lock order: XP lock first, then database transaction.
         async with levels._xp_lock:
-            async with self.bot.db.transaction() as tx:
-                existing = await tx.fetchone(
-                    """
-                    SELECT event_key
-                    FROM onyx_xp_reward_events
-                    WHERE event_key=?
-                    """,
-                    (event_key,),
-                )
+            try:
+                async with self.bot.db.transaction() as tx:
 
-                if existing:
-                    return False
-
-                if daily_cap is not None:
-                    current = await tx.fetchone(
+                    # Create a unique receipt for this activity event.
+                    inserted = await tx.fetchone(
                         """
-                        SELECT amount
-                        FROM onyx_xp_reward_limits
-                        WHERE user_id=? AND reward_key=? AND period_key=?
-                        """,
-                        (user_id, reward_key, period_key),
-                    )
-
-                    already_earned = (
-                        int(current["amount"]) if current else 0
-                    )
-
-                    remaining = max(
-                        0,
-                        int(daily_cap) - already_earned,
-                    )
-
-                    amount = min(amount, remaining)
-
-                    if amount <= 0:
-                        return False
-
-                # Reserve the unique activity event inside this transaction.
-                inserted = await tx.fetchone(
-                    """
-                    INSERT INTO onyx_xp_reward_events
-                        (event_key, user_id, reward_key,
-                         base_amount, awarded_amount)
-                    VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT(event_key) DO NOTHING
-                    RETURNING event_key
-                    """,
-                    (
-                        event_key,
-                        user_id,
-                        reward_key,
-                        base_amount,
-                        amount,
-                    ),
-                )
-
-                if not inserted:
-                    return False
-
-                # Reserve the daily cap in the same transaction.
-                if daily_cap is not None:
-                    await tx.execute(
-                        """
-                        INSERT INTO onyx_xp_reward_limits
-                            (user_id, reward_key, period_key, amount)
-                        VALUES (?, ?, ?, ?)
-                        ON CONFLICT(user_id, reward_key, period_key)
-                        DO UPDATE SET amount =
-                            onyx_xp_reward_limits.amount + excluded.amount
+                        INSERT INTO onyx_xp_reward_events
+                            (event_key, user_id, reward_key,
+                             base_amount, awarded_amount)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(event_key) DO NOTHING
+                        RETURNING event_key
                         """,
                         (
+                            event_key,
                             user_id,
                             reward_key,
-                            period_key,
+                            base_amount,
                             amount,
                         ),
                     )
 
-                # XP receipt and XP/profile update share this transaction.
-                _, _, gained_levels = await levels.add_xp_in_transaction(
-                    tx,
-                    user_id,
-                    amount,
-                    event_key=f"activity:{event_key}",
-                )
+                    if not inserted:
+                        return False
 
-            # Transaction has committed successfully at this point.
+                    # Reserve the daily allowance atomically.
+                    # PostgreSQL and SQLite both evaluate the WHERE condition
+                    # as part of the conflicting-row update.
+                    if cap is not None:
+                        reserved = await tx.fetchone(
+                            """
+                            INSERT INTO onyx_xp_reward_limits
+                                (user_id, reward_key, period_key, amount)
+                            VALUES (?, ?, ?, ?)
+                            ON CONFLICT(user_id, reward_key, period_key)
+                            DO UPDATE SET amount =
+                                onyx_xp_reward_limits.amount + excluded.amount
+                            WHERE
+                                onyx_xp_reward_limits.amount + excluded.amount
+                                <= ?
+                            RETURNING amount
+                            """,
+                            (
+                                user_id,
+                                reward_key,
+                                period_key,
+                                amount,
+                                cap,
+                            ),
+                        )
+
+                        if not reserved:
+                            # Raising exits the transaction through rollback.
+                            # This also removes the event receipt above.
+                            raise DailyCapReached()
+
+                    # The event receipt, cap reservation, and XP update
+                    # all belong to this same transaction.
+                    _, _, gained_levels = (
+                        await levels.add_xp_in_transaction(
+                            tx,
+                            user_id,
+                            amount,
+                            event_key=f"activity:{event_key}",
+                        )
+                    )
+
+            except DailyCapReached:
+                return False
+
+            # The transaction has committed successfully here.
             if gained_levels:
                 await levels.sync_achievement_progress(user_id)
 
@@ -300,7 +295,7 @@ class XPRewards(commands.Cog):
             f"period-reward:{user_id}:{reward_key}:{period_key}"
         )
 
-        # The claim receipt and XP award now commit or roll back together.
+        # Claim receipt and XP award commit or roll back together.
         async with levels._xp_lock:
             async with self.bot.db.transaction() as tx:
                 inserted = await tx.fetchone(
@@ -315,16 +310,24 @@ class XPRewards(commands.Cog):
                 )
 
                 if not inserted:
-                    return await ctx.send(
-                        f"You have already claimed your **{label} XP** "
-                        "reward for this period."
+                    already_claimed = True
+                    gained_levels = 0
+                else:
+                    already_claimed = False
+
+                    _, _, gained_levels = (
+                        await levels.add_xp_in_transaction(
+                            tx,
+                            user_id,
+                            awarded,
+                            event_key=event_key,
+                        )
                     )
 
-                _, _, gained_levels = await levels.add_xp_in_transaction(
-                    tx,
-                    user_id,
-                    awarded,
-                    event_key=event_key,
+            if already_claimed:
+                return await ctx.send(
+                    f"You have already claimed your **{label} XP** "
+                    "reward for this period."
                 )
 
             if gained_levels:
