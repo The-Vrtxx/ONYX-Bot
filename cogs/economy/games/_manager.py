@@ -48,6 +48,51 @@ GAME_NAMES = {
 }
 
 
+def format_arcade_xp_result(xp_result):
+    """Format an arcade XP award for the game-result embed."""
+
+    if not isinstance(xp_result, dict):
+        return ""
+
+    if not xp_result.get("awarded"):
+        return ""
+
+    from cogs.leveling.levels import progress_bar
+
+    amount = int(xp_result.get("amount", 0))
+    current_xp = int(xp_result.get("current_xp", 0))
+    required_xp = int(xp_result.get("required_xp", 0))
+    rank_text = xp_result.get("rank_text", "Level")
+
+    if xp_result.get("at_cap"):
+        progress_text = "**MAX LEVEL REACHED**"
+    else:
+        bar = progress_bar(current_xp, required_xp)
+        progress_text = (
+            f"`{bar}`\n"
+            f"**{current_xp:,} / {required_xp:,} XP**"
+        )
+
+    level_message = ""
+
+    gained_levels = int(xp_result.get("gained_levels", 0))
+    if gained_levels > 0:
+        level_message = (
+            f"\n🎉 **Level Up!** You gained "
+            f"**{gained_levels}** level"
+            f"{'s' if gained_levels != 1 else ''}!"
+        )
+
+    return (
+        "\n\n━━━━━━━━━━━━━━━━━━━━\n"
+        "✨ **GLOBAL XP EARNED**\n"
+        f"**+{amount:,} XP**\n"
+        f"🏆 {rank_text}\n"
+        f"{progress_text}"
+        f"{level_message}"
+    )
+
+
 async def edit_game_message(interaction, **kwargs):
     """Edit a game message and safely attach newly generated files.
 
@@ -121,7 +166,7 @@ class ArcadeManager:
         self.bot = bot
 
     async def record_stats(self, game_view, outcome, payout=0):
-        """Record a settled game and update background achievements."""
+        """Record a settled game, award XP, and update achievements."""
 
         try:
             recorded = await record_arcade_round(
@@ -137,8 +182,11 @@ class ArcadeManager:
             log.exception("Could not record ONYX arcade round.")
             return False
 
+        # Never award XP twice for an already-recorded game.
         if not recorded:
-            return True
+            return None
+
+        xp_result = None
 
         try:
             levels = self.bot.get_cog("Levels")
@@ -160,7 +208,7 @@ class ArcadeManager:
                     base_xp = int(settings.get(outcome_key, 0))
 
                     if base_xp > 0:
-                        await xp_rewards.award_activity(
+                        xp_result = await xp_rewards.award_activity(
                             user_id=game_view.user_id,
                             reward_key="arcade",
                             base_amount=base_xp,
@@ -192,7 +240,7 @@ class ArcadeManager:
                 "Could not update ONYX arcade achievement progress."
             )
 
-        return True
+        return xp_result
 
     async def result_handler(
         self,
@@ -272,11 +320,13 @@ class ArcadeManager:
                     streak_id,
                 )
 
-                await self.record_stats(
+                xp_result = await self.record_stats(
                     game_view,
                     "push",
                     int(game_view.bet),
                 )
+
+                result_text += format_arcade_xp_result(xp_result)
 
                 streak = await get_streak(self.bot, user_id)
 
@@ -319,11 +369,12 @@ class ArcadeManager:
             )
 
             if paid.get("ok"):
-                await self.record_stats(
+                xp_result = await self.record_stats(
                     game_view,
                     "push",
                     int(payout),
                 )
+                result_text += format_arcade_xp_result(xp_result)
             else:
                 result_text += (
                     "\n\n⚠️ The wager return could not be processed. "
@@ -384,7 +435,12 @@ class ArcadeManager:
                         "administrator review."
                     )
 
-            await self.record_stats(game_view, "loss", 0)
+            xp_result = await self.record_stats(
+                game_view,
+                "loss",
+                0,
+            )
+            result_text += format_arcade_xp_result(xp_result)
 
             return await edit_game_message(
                 interaction,
@@ -446,7 +502,12 @@ class ArcadeManager:
 
             streak = updated["streak"]
 
-            await self.record_stats(game_view, "win", 0)
+            xp_result = await self.record_stats(
+                game_view,
+                "win",
+                0,
+            )
+            result_text += format_arcade_xp_result(xp_result)
 
             return await self.show_decision(
                 interaction,
@@ -482,11 +543,12 @@ class ArcadeManager:
             )
 
             if paid.get("ok"):
-                await self.record_stats(
+                xp_result = await self.record_stats(
                     game_view,
                     "win",
                     int(payout),
                 )
+                result_text += format_arcade_xp_result(xp_result)
                 result_text += (
                     "\n\nYour winnings have been added to your wallet. "
                     "A streak could not be opened."
@@ -507,11 +569,12 @@ class ArcadeManager:
                 view=None,
             )
 
-        await self.record_stats(
+        xp_result = await self.record_stats(
             game_view,
             "win",
             int(payout),
         )
+        result_text += format_arcade_xp_result(xp_result)
 
         return await self.show_decision(
             interaction,
