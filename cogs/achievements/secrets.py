@@ -147,11 +147,10 @@ async def evaluate_secret_metrics(bot, user, guild=None, source="activity"):
 
 async def sync_level_progress(bot, user, guild=None, source="level_progress"):
     """
-    Synchronize the real global level and Prestige values into achievement
-    metrics, then evaluate the corresponding hidden achievements.
+    Synchronize real global level and Prestige values into achievement metrics.
 
-    The source of truth is onyx_global_levels, not a Discord profile card
-    or a cached metric.
+    Both visible progression achievements and hidden progression achievements
+    are evaluated after reading the actual global leveling record.
     """
 
     if user is None:
@@ -169,14 +168,22 @@ async def sync_level_progress(bot, user, guild=None, source="level_progress"):
     if row is None:
         return []
 
-    from cogs.achievements.engine import set_metric
-
     level = int(row["level"] or 0)
     prestige = int(row["prestige"] or 0)
 
-    await set_metric(bot.db, user.id, "level", level)
-    await set_metric(bot.db, user.id, "prestige", prestige)
+    # record_level updates both metrics and evaluates visible achievements.
+    from cogs.achievements.engine import record_level
 
+    await record_level(
+        bot,
+        user.id,
+        level,
+        prestige=prestige,
+        guild=guild,
+        member=user,
+    )
+
+    # Hidden progression achievements use the same synchronized values.
     return await evaluate_secret_metrics(
         bot,
         user,
@@ -368,8 +375,7 @@ async def secret_event(
                 ):
                     unlocked.append(secret_id)
 
-    # Keep hidden level and Prestige milestones synchronized with the
-    # actual global leveling table whenever the member is active.
+    # Synchronize visible and hidden progression from the actual level table.
     unlocked.extend(
         await sync_level_progress(
             bot,
