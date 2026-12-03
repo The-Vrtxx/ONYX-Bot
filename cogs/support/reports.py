@@ -3,6 +3,8 @@ import discord
 import json
 from discord.ext import commands
 
+from cogs.achievements.events import record_event
+
 
 async def tickets_globally_enabled(bot):
     """Read the global ONYX Tickets feature switch."""
@@ -351,6 +353,16 @@ class Reports(commands.Cog):
                 pass
 
         if sent_local or sent_central:
+            # Award one achievement credit per accepted report,
+            # regardless of how many destinations received it.
+            await record_event(
+                self.bot,
+                ctx.author.id,
+                "reports_submitted",
+                guild=ctx.guild,
+                member=ctx.author,
+            )
+
             destinations = []
 
             if sent_central:
@@ -359,11 +371,17 @@ class Reports(commands.Cog):
             if sent_local:
                 destinations.append("this server's staff")
 
+            if sent_central:
+                confirmation = (
+                    f"Your report was submitted successfully to "
+                    f"{' and '.join(destinations)}. "
+                    f"Central reference: **#{central_number:05d}**."
+                )
+            else:
+                confirmation = "Your report was submitted successfully."
+
             await ctx.send(
-                f"Your report was submitted successfully to {' and '.join(destinations)}. "
-                f"Central reference: **#{central_number:05d}**."
-                if sent_central
-                else "Your report was submitted successfully.",
+                confirmation,
                 delete_after=25
             )
 
