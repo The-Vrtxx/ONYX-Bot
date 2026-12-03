@@ -1,8 +1,8 @@
 
 """ONYX progression achievements — 8 total.
 
-Level and prestige metrics are updated through record_level()
-in cogs.achievements.engine.
+Normal levels cap at 60. Prestige milestones provide the remaining
+long-term progression achievements through Prestige 10.
 """
 
 PROGRESSION_ACHIEVEMENTS = {
@@ -51,22 +51,13 @@ PROGRESSION_ACHIEVEMENTS = {
         target=1,
         reward=0,
     ),
-    "level_seventy_five": dict(
-        name="Veteran Climber",
-        description="Reach Level 75.",
+    "prestige_vanguard": dict(
+        name="Prestige Vanguard",
+        description="Reach Prestige 3.",
         tier="Diamond",
-        icon="🧗",
-        metric="level",
-        target=75,
-        reward=0,
-    ),
-    "level_one_hundred": dict(
-        name="Century Club",
-        description="Reach Level 100.",
-        tier="Diamond",
-        icon="💯",
-        metric="level",
-        target=100,
+        icon="⚔️",
+        metric="prestige",
+        target=3,
         reward=0,
     ),
     "prestige_five": dict(
@@ -76,6 +67,15 @@ PROGRESSION_ACHIEVEMENTS = {
         icon="👑",
         metric="prestige",
         target=5,
+        reward=0,
+    ),
+    "prestige_ten": dict(
+        name="Prestige Ascendant",
+        description="Reach Prestige 10 and unlock Prestige Master.",
+        tier="Diamond",
+        icon="💎",
+        metric="prestige",
+        target=10,
         reward=0,
     ),
 }
