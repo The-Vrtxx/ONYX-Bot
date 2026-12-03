@@ -5,9 +5,13 @@ No member-facing achievement commands live in Discord.
 The website is the member interface for achievements and titles.
 """
 
+import logging
+
 from discord.ext import commands
 
 from cogs.achievements.engine import ensure_tables
+
+log = logging.getLogger(__name__)
 
 
 class Achievements(commands.Cog):
@@ -30,19 +34,20 @@ class Achievements(commands.Cog):
 
             await record_command(self.bot, ctx)
 
+            command_name = ctx.command.qualified_name.casefold()
+            category = getattr(ctx.command, "cog_name", None)
+
             await secret_event(
                 self.bot,
                 ctx.author,
                 "command",
-                ctx.guild,
-                ctx.command.qualified_name.split()[-1].casefold()
+                guild=ctx.guild,
+                command=command_name,
+                category=category,
             )
 
         except Exception:
-            import logging
-            logging.getLogger(__name__).exception(
-                "Achievement command tracking failed."
-            )
+            log.exception("Achievement command tracking failed.")
 
     @commands.Cog.listener()
     async def on_message(self, message):
@@ -59,14 +64,11 @@ class Achievements(commands.Cog):
                 self.bot,
                 message.author,
                 "message",
-                message.guild
+                guild=message.guild,
             )
 
         except Exception:
-            import logging
-            logging.getLogger(__name__).exception(
-                "Achievement message tracking failed."
-            )
+            log.exception("Achievement message tracking failed.")
 
 
 async def setup(bot):
