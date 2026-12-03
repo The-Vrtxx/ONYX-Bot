@@ -1,12 +1,17 @@
+
 import discord
 from discord.ext import commands
 
+from cogs.achievements.events import record_event
+
 
 class PollView(discord.ui.View):
-    def __init__(self, options):
+    def __init__(self, bot, options):
         super().__init__(timeout=86400)
+        self.bot = bot
         self.options = options
         self.votes = {}
+
         for index, option in enumerate(options):
             button = discord.ui.Button(
                 label=option[:80],
@@ -15,7 +20,20 @@ class PollView(discord.ui.View):
             )
 
             async def callback(interaction, choice=index):
-                self.votes[interaction.user.id] = choice
+                user_id = interaction.user.id
+                is_first_vote = user_id not in self.votes
+
+                self.votes[user_id] = choice
+
+                if is_first_vote:
+                    await record_event(
+                        self.bot,
+                        user_id,
+                        "poll_votes",
+                        guild=interaction.guild,
+                        member=interaction.user,
+                    )
+
                 await interaction.response.send_message(
                     f"Your vote for **{self.options[choice]}** was recorded.",
                     ephemeral=True
@@ -43,15 +61,16 @@ class Engagement(commands.Cog):
 
         embed = discord.Embed(
             title=parts[0][:256],
-            description="\\n".join(
+            description="\n".join(
                 f"**{index}.** {option}"
                 for index, option in enumerate(parts[1:], 1)
             ),
             color=discord.Color.dark_grey()
         )
+
         await ctx.send(
             embed=embed,
-            view=PollView(parts[1:]),
+            view=PollView(self.bot, parts[1:]),
             allowed_mentions=discord.AllowedMentions.none()
         )
 
@@ -64,11 +83,13 @@ class Engagement(commands.Cog):
         parts = [part.strip() for part in entry.split("|", 1)]
         if len(parts) != 2 or not all(parts):
             return await ctx.send("Use `,autoresponse_add keyword | response`.")
+
         trigger, response = parts
         if len(trigger) > 80 or len(response) > 1500:
             return await ctx.send(
                 "Keyword limit is 80 characters; response limit is 1,500."
             )
+
         await self.bot.db.execute(
             "INSERT INTO onyx_autoresponses (guild_id,trigger,response) VALUES (?,?,?) "
             "ON CONFLICT(guild_id,trigger) DO UPDATE SET response=excluded.response",
@@ -98,18 +119,20 @@ class Engagement(commands.Cog):
             "SELECT trigger FROM onyx_autoresponses WHERE guild_id=? ORDER BY trigger",
             (ctx.guild.id,)
         )
-        listing = "\\n".join(f"• `{row['trigger']}`" for row in rows)
+        listing = "\n".join(f"• `{row['trigger']}`" for row in rows)
         await ctx.send("**Saved triggers:**\n" + (listing or "None"))
 
     @commands.Cog.listener()
     async def on_message(self, message):
         if not message.guild or message.author.bot:
             return
+
         rows = await self.bot.db.fetchall(
             "SELECT trigger,response FROM onyx_autoresponses WHERE guild_id=?",
             (message.guild.id,)
         )
         content = message.content.casefold()
+
         for row in rows:
             if row["trigger"] in content:
                 await message.channel.send(
