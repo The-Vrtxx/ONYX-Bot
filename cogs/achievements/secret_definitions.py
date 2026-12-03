@@ -115,7 +115,7 @@ SECRET_ACHIEVEMENTS = {
     "arcade_rookie": dict(
         name="Arcade Rookie",
         description="Try several different arcade games.",
-        trigger="arcade_games",
+        trigger="arcade_unique_games",
         threshold=3,
         title="Arcade Rookie",
         icon="🕹️",
@@ -128,7 +128,7 @@ SECRET_ACHIEVEMENTS = {
     "arcade_explorer": dict(
         name="Arcade Explorer",
         description="Explore a wide range of the ONYX arcade.",
-        trigger="arcade_games",
+        trigger="arcade_unique_games",
         threshold=8,
         title="Arcade Explorer",
         icon="🎮",
@@ -219,7 +219,7 @@ SECRET_ACHIEVEMENTS = {
     "arcade_veteran": dict(
         name="Arcade Veteran",
         description="Complete a large number of arcade rounds.",
-        trigger="arcade_games_played",
+        trigger="arcade_games",
         threshold=100,
         title="Arcade Veteran",
         icon="🕹️",
@@ -323,7 +323,7 @@ SECRET_ACHIEVEMENTS = {
     "arcade_completionist": dict(
         name="Arcade Completionist",
         description="Accumulate an extraordinary amount of arcade experience.",
-        trigger="arcade_games_played",
+        trigger="arcade_games",
         threshold=500,
         title="Completionist",
         icon="🏆",
