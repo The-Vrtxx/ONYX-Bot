@@ -6,6 +6,8 @@ import json
 import discord
 from discord.ext import commands
 
+from cogs.achievements.events import record_event
+
 
 TICKET_TYPES = {
     "bug": {
@@ -91,6 +93,7 @@ class TicketTypeSelect(discord.ui.Select):
             )
             for key, item in TICKET_TYPES.items()
         ]
+
         super().__init__(
             placeholder="Choose what you need help with...",
             min_values=1,
@@ -424,6 +427,16 @@ class Tickets(commands.Cog):
                 embed=embed,
                 view=TicketControlView(),
                 allowed_mentions=discord.AllowedMentions(users=True)
+            )
+
+            # Count only after the ticket channel, database record,
+            # and initial ticket message have all been created.
+            await record_event(
+                self.bot,
+                interaction.user.id,
+                "tickets_opened",
+                guild=guild,
+                member=interaction.user,
             )
 
             await interaction.response.send_message(
