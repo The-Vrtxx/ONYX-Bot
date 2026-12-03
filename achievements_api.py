@@ -4,22 +4,21 @@
 The bot remains responsible for tracking progress, unlocking achievements,
 granting rewards, and sending private Discord unlock notifications.
 
-This module only reads achievement data and allows members to equip
-titles they have already earned.
+The website can read member progress, reveal progressive secret hints,
+and equip titles that members have already earned.
 """
 
 from aiohttp import web
-import asyncpg
 
 from cogs.achievements.definitions import ACHIEVEMENTS
 from cogs.achievements.secret_definitions import SECRET_ACHIEVEMENTS
 
 
-async def ensure_achievement_tables(pool):
-    """Create achievement tables if they do not already exist.
+MAX_SECRET_HINTS = 3
 
-    Existing member progress and unlocks are preserved.
-    """
+
+async def ensure_achievement_tables(pool):
+    """Create achievement tables without deleting existing member data."""
 
     statements = [
         """
@@ -65,6 +64,15 @@ async def ensure_achievement_tables(pool):
             PRIMARY KEY (user_id, secret_id)
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS onyx_achievement_secret_hints (
+            user_id BIGINT NOT NULL,
+            secret_id TEXT NOT NULL,
+            hint_level INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, secret_id)
+        )
+        """,
     ]
 
     async with pool.acquire() as conn:
@@ -80,14 +88,86 @@ def category_name(category):
         "progression": "Progression",
         "social": "Social & Fun",
     }
-    return names.get(category, category.replace("_", " ").title())
+
+    return names.get(
+        category,
+        category.replace("_", " ").title(),
+    )
+
+
+def build_secret_entries(secret_unlocks, hint_rows):
+    """Build secret cards without exposing locked secret identities."""
+
+    unlocked = {
+        row["secret_id"]: row
+        for row in secret_unlocks
+    }
+
+    hint_levels = {
+        row["secret_id"]: int(row["hint_level"] or 0)
+        for row in hint_rows
+    }
+
+    entries = []
+
+    # Stable ordering allows the website to refer to a secret by slot.
+    # Locked secret IDs and definitions are never sent to the browser.
+    for slot, (secret_id, definition) in enumerate(
+        SECRET_ACHIEVEMENTS.items(),
+        start=1,
+    ):
+        unlocked_row = unlocked.get(secret_id)
+
+        if unlocked_row:
+            entries.append({
+                "slot": slot,
+                "unlocked": True,
+                "name": definition.get("name", "Secret Discovered"),
+                "description": definition.get("description", ""),
+                "icon": definition.get("icon", "🕵️"),
+                "title_reward": definition.get("title"),
+                "unlocked_at": unlocked_row["unlocked_at"],
+                "source": unlocked_row["source"],
+                "hint_level": MAX_SECRET_HINTS,
+                "hints": [],
+                "next_hint_available": False,
+            })
+
+            continue
+
+        hint_level = min(
+            MAX_SECRET_HINTS,
+            max(0, hint_levels.get(secret_id, 0)),
+        )
+
+        all_hints = definition.get("hints", [])
+        revealed_hints = all_hints[:hint_level]
+
+        entries.append({
+            "slot": slot,
+            "unlocked": False,
+            "name": None,
+            "description": None,
+            "icon": "🔒",
+            "title_reward": None,
+            "unlocked_at": None,
+            "source": None,
+            "hint_level": hint_level,
+            "hints": revealed_hints,
+            "next_hint_available": (
+                hint_level < min(MAX_SECRET_HINTS, len(all_hints))
+            ),
+        })
+
+    return entries
 
 
 async def get_achievement_data(pool, user_id):
     """Build the authenticated member's achievement dashboard data."""
 
-    async with pool.acquire() as conn:
+    await ensure_achievement_tables(pool)
 
+    async with pool.acquire() as conn:
         metric_rows = await conn.fetch(
             """
             SELECT metric, value
@@ -132,6 +212,15 @@ async def get_achievement_data(pool, user_id):
             FROM onyx_achievement_secret_unlocks
             WHERE user_id = $1
             ORDER BY unlocked_at DESC
+            """,
+            user_id,
+        )
+
+        hint_rows = await conn.fetch(
+            """
+            SELECT secret_id, hint_level
+            FROM onyx_achievement_secret_hints
+            WHERE user_id = $1
             """,
             user_id,
         )
@@ -207,26 +296,11 @@ async def get_achievement_data(pool, user_id):
             "title_reward": definition.get("title"),
         })
 
-    unlocked_secrets = []
+    secrets = build_secret_entries(secret_rows, hint_rows)
 
-    # Only return secret definitions for secrets this member has unlocked.
-    # Never send locked secret names, descriptions, hints, or IDs to the site.
-    for row in secret_rows:
-        secret_id = row["secret_id"]
-        definition = SECRET_ACHIEVEMENTS.get(secret_id)
-
-        if not definition:
-            continue
-
-        unlocked_secrets.append({
-            "id": secret_id,
-            "name": definition.get("name", secret_id),
-            "description": definition.get("description", ""),
-            "icon": definition.get("icon", "🕵️"),
-            "title_reward": definition.get("title"),
-            "unlocked_at": row["unlocked_at"],
-            "source": row["source"],
-        })
+    unlocked_secrets = sum(
+        1 for secret in secrets if secret["unlocked"]
+    )
 
     titles = [
         {
@@ -252,13 +326,17 @@ async def get_achievement_data(pool, user_id):
                 round((unlocked_count / total_count) * 100)
                 if total_count else 0
             ),
-            "secret_unlocked": len(unlocked_secrets),
+            "secret_unlocked": unlocked_secrets,
             "secret_total": len(SECRET_ACHIEVEMENTS),
+            "secret_locked": max(
+                0,
+                len(SECRET_ACHIEVEMENTS) - unlocked_secrets,
+            ),
             "titles_earned": len(titles),
         },
 
         "achievements": achievements,
-        "secrets": unlocked_secrets,
+        "secrets": secrets,
         "titles": titles,
 
         "equipped_title": (
@@ -268,8 +346,7 @@ async def get_achievement_data(pool, user_id):
 
         "metrics": metrics,
 
-        # Daily challenges will be connected separately when their
-        # tracking and storage system is implemented.
+        # Daily challenges remain a separate future feature.
         "challenges": [],
     }
 
@@ -286,9 +363,115 @@ async def achievements_me(request):
 
     pool = request.app["db"]
 
-    data = await get_achievement_data(pool, int(user_id))
+    data = await get_achievement_data(
+        pool,
+        int(user_id),
+    )
 
     return web.json_response(data)
+
+
+async def reveal_secret_hint(request):
+    """POST /api/achievements/secret-hint
+
+    Accepts a secret slot number, not a secret ID.
+    Reveals one hint at a time and remembers the member's hint level.
+    """
+
+    user_id = request.get("achievement_require_user")
+
+    if user_id is None:
+        raise web.HTTPUnauthorized(
+            text="You must sign in with Discord."
+        )
+
+    try:
+        body = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(
+            text="Invalid JSON request."
+        )
+
+    if not isinstance(body, dict):
+        raise web.HTTPBadRequest(
+            text="A JSON object is required."
+        )
+
+    slot = body.get("slot")
+
+    if isinstance(slot, bool) or not isinstance(slot, int):
+        raise web.HTTPBadRequest(
+            text="A valid secret slot is required."
+        )
+
+    secret_items = list(SECRET_ACHIEVEMENTS.items())
+
+    if slot < 1 or slot > len(secret_items):
+        raise web.HTTPBadRequest(
+            text="That secret slot does not exist."
+        )
+
+    secret_id, definition = secret_items[slot - 1]
+
+    hints = definition.get("hints", [])[:MAX_SECRET_HINTS]
+
+    if not hints:
+        raise web.HTTPBadRequest(
+            text="This secret does not have any hints."
+        )
+
+    pool = request.app["db"]
+    await ensure_achievement_tables(pool)
+
+    async with pool.acquire() as conn:
+        unlocked = await conn.fetchrow(
+            """
+            SELECT secret_id
+            FROM onyx_achievement_secret_unlocks
+            WHERE user_id = $1
+              AND secret_id = $2
+            """,
+            int(user_id),
+            secret_id,
+        )
+
+        if unlocked:
+            raise web.HTTPConflict(
+                text="You have already discovered this secret."
+            )
+
+        row = await conn.fetchrow(
+            """
+            INSERT INTO onyx_achievement_secret_hints (
+                user_id,
+                secret_id,
+                hint_level
+            )
+            VALUES ($1, $2, 1)
+            ON CONFLICT (user_id, secret_id)
+            DO UPDATE SET
+                hint_level = LEAST(
+                    onyx_achievement_secret_hints.hint_level + 1,
+                    $3
+                ),
+                updated_at = CURRENT_TIMESTAMP
+            RETURNING hint_level
+            """,
+            int(user_id),
+            secret_id,
+            len(hints),
+        )
+
+    hint_level = int(row["hint_level"])
+
+    return web.json_response({
+        "success": True,
+        "slot": slot,
+        "hint_level": hint_level,
+        "max_hints": len(hints),
+        "hint": hints[hint_level - 1],
+        "next_hint_available": hint_level < len(hints),
+    })
 
 
 async def equip_achievement_title(request):
@@ -306,6 +489,11 @@ async def equip_achievement_title(request):
     except Exception:
         raise web.HTTPBadRequest(
             text="Invalid JSON request."
+        )
+
+    if not isinstance(body, dict):
+        raise web.HTTPBadRequest(
+            text="A JSON object is required."
         )
 
     title = body.get("title")
@@ -329,7 +517,6 @@ async def equip_achievement_title(request):
     pool = request.app["db"]
 
     async with pool.acquire() as conn:
-
         if title is None:
             await conn.execute(
                 """
@@ -345,7 +532,6 @@ async def equip_achievement_title(request):
                 "message": "Title unequipped.",
             })
 
-        # A member can only equip a title they have already earned.
         earned = await conn.fetchrow(
             """
             SELECT title
@@ -381,7 +567,7 @@ async def equip_achievement_title(request):
 
 
 def register_achievement_routes(app, require_user):
-    """Register achievement routes with the main website API."""
+    """Register authenticated achievement routes."""
 
     async def authenticated_achievements_me(request):
         request["achievement_require_user"] = require_user(request)
@@ -391,6 +577,10 @@ def register_achievement_routes(app, require_user):
         request["achievement_require_user"] = require_user(request)
         return await equip_achievement_title(request)
 
+    async def authenticated_secret_hint(request):
+        request["achievement_require_user"] = require_user(request)
+        return await reveal_secret_hint(request)
+
     app.router.add_get(
         "/api/achievements/me",
         authenticated_achievements_me,
@@ -399,4 +589,9 @@ def register_achievement_routes(app, require_user):
     app.router.add_post(
         "/api/achievements/equip-title",
         authenticated_equip_title,
+    )
+
+    app.router.add_post(
+        "/api/achievements/secret-hint",
+        authenticated_secret_hint,
     )
