@@ -26,6 +26,7 @@ from server_owner_api import register_server_owner_routes, ensure_server_owner_t
 from server_management_api import register_management_routes, ensure_management_tables
 from profile_card_api import register_profile_card_route
 from profile_card_customization_api import register_profile_customization_routes
+from absolute_assets import ensure_absolute_assets
 
 from achievements_api import (
     ensure_achievement_tables,
@@ -1355,6 +1356,7 @@ async def on_startup(app):
     )
 
     await ensure_tables(app["db"])
+    await ensure_absolute_assets(app["db"])
     await ensure_currency_tables(app["db"])
     await ensure_server_owner_tables(app["db"])
     await ensure_management_tables(app["db"])
