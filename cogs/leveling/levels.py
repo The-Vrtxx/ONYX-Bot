@@ -596,17 +596,17 @@ class Levels(commands.Cog):
             await self.sync_achievement_progress(user_id)
             return True
 
-    async def add_xp(
+    async def add_xp_in_transaction(
         self,
+        tx,
         user_id: int,
         amount: int,
         event_key: str | None = None,
     ):
-        """Add XP atomically, optionally guaranteeing one award per event.
+        """Apply XP using a caller-owned database transaction.
 
-        When event_key is supplied, its receipt and the XP/profile update are
-        committed in the same database transaction. Repeating the same key
-        cannot award XP or lifetime XP twice.
+        The caller must hold self._xp_lock and keep the supplied transaction
+        open for the duration of this method.
         """
         user_id = int(user_id)
         amount = int(amount)
@@ -619,92 +619,113 @@ class Levels(commands.Cog):
             if not event_key:
                 raise ValueError("XP event_key cannot be blank.")
 
+        await tx.execute(
+            """
+            INSERT INTO onyx_global_levels (user_id)
+            VALUES (?)
+            ON CONFLICT(user_id) DO NOTHING
+            """,
+            (user_id,),
+        )
+
+        if event_key is not None:
+            inserted = await tx.fetchone(
+                """
+                INSERT INTO onyx_xp_award_events
+                    (event_key, user_id, amount)
+                VALUES (?, ?, ?)
+                ON CONFLICT(event_key) DO NOTHING
+                RETURNING event_key
+                """,
+                (event_key, user_id, amount),
+            )
+
+            if not inserted:
+                current = await tx.fetchone(
+                    """
+                    SELECT * FROM onyx_global_levels
+                    WHERE user_id=?
+                    """,
+                    (user_id,),
+                )
+                return current, current, 0
+
+        old = await tx.fetchone(
+            """
+            SELECT * FROM onyx_global_levels
+            WHERE user_id=?
+            """,
+            (user_id,),
+        )
+
+        xp = int(old["xp"]) + amount
+        level = int(old["level"])
+        master_level = int(old["master_level"])
+        gained_levels = 0
+
+        if not old["master_mode"]:
+            while level < MAX_LEVEL and xp >= xp_needed(level):
+                xp -= xp_needed(level)
+                level += 1
+                gained_levels += 1
+
+            if level >= MAX_LEVEL:
+                xp = 0
+        else:
+            while (
+                master_level < MAX_MASTER_LEVEL
+                and xp >= xp_needed(master_level)
+            ):
+                xp -= xp_needed(master_level)
+                master_level += 1
+                gained_levels += 1
+
+            if master_level >= MAX_MASTER_LEVEL:
+                xp = 0
+
+        await tx.execute(
+            """
+            UPDATE onyx_global_levels
+            SET xp=?, level=?, master_level=?,
+                lifetime_xp=lifetime_xp+?, updated_at=CURRENT_TIMESTAMP
+            WHERE user_id=?
+            """,
+            (xp, level, master_level, amount, user_id),
+        )
+
+        new = await tx.fetchone(
+            """
+            SELECT * FROM onyx_global_levels
+            WHERE user_id=?
+            """,
+            (user_id,),
+        )
+
+        return old, new, gained_levels
+
+    async def add_xp(
+        self,
+        user_id: int,
+        amount: int,
+        event_key: str | None = None,
+    ):
+        """Add XP atomically, optionally guaranteeing one award per event."""
+
         async with self._xp_lock:
             async with self.bot.db.transaction() as tx:
-                await tx.execute(
-                    """
-                    INSERT INTO onyx_global_levels (user_id)
-                    VALUES (?)
-                    ON CONFLICT(user_id) DO NOTHING
-                    """,
-                    (user_id,),
-                )
-
-                if event_key is not None:
-                    inserted = await tx.fetchone(
-                        """
-                        INSERT INTO onyx_xp_award_events
-                            (event_key, user_id, amount)
-                        VALUES (?, ?, ?)
-                        ON CONFLICT(event_key) DO NOTHING
-                        RETURNING event_key
-                        """,
-                        (event_key, user_id, amount),
+                old, new, gained_levels = (
+                    await self.add_xp_in_transaction(
+                        tx,
+                        user_id,
+                        amount,
+                        event_key=event_key,
                     )
-
-                    if not inserted:
-                        current = await tx.fetchone(
-                            """
-                            SELECT * FROM onyx_global_levels
-                            WHERE user_id=?
-                            """,
-                            (user_id,),
-                        )
-                        return current, current, 0
-
-                old = await tx.fetchone(
-                    """
-                    SELECT * FROM onyx_global_levels
-                    WHERE user_id=?
-                    """,
-                    (user_id,),
-                )
-
-                xp = int(old["xp"]) + amount
-                level = int(old["level"])
-                master_level = int(old["master_level"])
-                gained_levels = 0
-
-                if not old["master_mode"]:
-                    while level < MAX_LEVEL and xp >= xp_needed(level):
-                        xp -= xp_needed(level)
-                        level += 1
-                        gained_levels += 1
-                    if level >= MAX_LEVEL:
-                        xp = 0
-                else:
-                    while (
-                        master_level < MAX_MASTER_LEVEL
-                        and xp >= xp_needed(master_level)
-                    ):
-                        xp -= xp_needed(master_level)
-                        master_level += 1
-                        gained_levels += 1
-                    if master_level >= MAX_MASTER_LEVEL:
-                        xp = 0
-
-                await tx.execute(
-                    """
-                    UPDATE onyx_global_levels
-                    SET xp=?, level=?, master_level=?,
-                        lifetime_xp=lifetime_xp+?, updated_at=CURRENT_TIMESTAMP
-                    WHERE user_id=?
-                    """,
-                    (xp, level, master_level, amount, user_id),
-                )
-
-                new = await tx.fetchone(
-                    """
-                    SELECT * FROM onyx_global_levels
-                    WHERE user_id=?
-                    """,
-                    (user_id,),
                 )
 
             # Sync only after commit. A sync failure must never cause an
             # already-committed XP award to be repeated.
             if gained_levels:
-                await self.sync_achievement_progress(user_id)
+                await self.sync_achievement_progress(int(user_id))
 
             return old, new, gained_levels
 
