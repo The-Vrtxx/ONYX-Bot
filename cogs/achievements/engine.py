@@ -1,12 +1,22 @@
 
 """Portable global achievement storage using ONYX's bot.db abstraction."""
 
+import logging
 from datetime import datetime, timezone
 
 from cogs.achievements.definitions import ACHIEVEMENTS
 
 
+log = logging.getLogger(__name__)
+
 ACHIEVEMENTS_URL = "https://onyxdiscord.com/achievements/"
+
+TIER_XP_SETTINGS = {
+    "bronze": "achievement_bronze_xp",
+    "silver": "achievement_silver_xp",
+    "gold": "achievement_gold_xp",
+    "diamond": "achievement_diamond_xp",
+}
 
 
 def utc_day():
@@ -15,16 +25,87 @@ def utc_day():
 
 async def ensure_tables(db):
     ddl = [
-        "CREATE TABLE IF NOT EXISTS onyx_achievement_metrics(user_id BIGINT NOT NULL,metric TEXT NOT NULL,value BIGINT NOT NULL DEFAULT 0,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,metric))",
-        "CREATE TABLE IF NOT EXISTS onyx_achievement_unlocks(user_id BIGINT NOT NULL,achievement_id TEXT NOT NULL,unlocked_at TEXT DEFAULT CURRENT_TIMESTAMP,reward_paid BIGINT NOT NULL DEFAULT 0,source TEXT NOT NULL DEFAULT 'automatic',PRIMARY KEY(user_id,achievement_id))",
-        "CREATE TABLE IF NOT EXISTS onyx_achievement_titles(user_id BIGINT NOT NULL,title TEXT NOT NULL,source_achievement TEXT NOT NULL,unlocked_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,title))",
-        "CREATE TABLE IF NOT EXISTS onyx_achievement_equipped(user_id BIGINT PRIMARY KEY,title TEXT NOT NULL)",
-        "CREATE TABLE IF NOT EXISTS onyx_achievement_seen_commands(user_id BIGINT NOT NULL,command_name TEXT NOT NULL,category TEXT NOT NULL DEFAULT 'other',PRIMARY KEY(user_id,command_name))",
-        "CREATE TABLE IF NOT EXISTS onyx_achievement_seen_guilds(user_id BIGINT NOT NULL,guild_id BIGINT NOT NULL,PRIMARY KEY(user_id,guild_id))",
-        "CREATE TABLE IF NOT EXISTS onyx_achievement_seen_days(user_id BIGINT NOT NULL,active_day TEXT NOT NULL,PRIMARY KEY(user_id,active_day))",
-        "CREATE TABLE IF NOT EXISTS onyx_achievement_secret_unlocks(user_id BIGINT NOT NULL,secret_id TEXT NOT NULL,unlocked_at TEXT DEFAULT CURRENT_TIMESTAMP,source TEXT NOT NULL DEFAULT 'discovery',PRIMARY KEY(user_id,secret_id))",
-        "CREATE TABLE IF NOT EXISTS onyx_achievement_secret_state(user_id BIGINT PRIMARY KEY,last_activity_at BIGINT,last_command TEXT,repeat_count INTEGER NOT NULL DEFAULT 0)",
-        "CREATE TABLE IF NOT EXISTS onyx_achievement_arcade_games(user_id BIGINT NOT NULL,game TEXT NOT NULL,won INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,game))",
+        """
+        CREATE TABLE IF NOT EXISTS onyx_achievement_metrics(
+            user_id BIGINT NOT NULL,
+            metric TEXT NOT NULL,
+            value BIGINT NOT NULL DEFAULT 0,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(user_id,metric)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS onyx_achievement_unlocks(
+            user_id BIGINT NOT NULL,
+            achievement_id TEXT NOT NULL,
+            unlocked_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            reward_paid BIGINT NOT NULL DEFAULT 0,
+            source TEXT NOT NULL DEFAULT 'automatic',
+            PRIMARY KEY(user_id,achievement_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS onyx_achievement_titles(
+            user_id BIGINT NOT NULL,
+            title TEXT NOT NULL,
+            source_achievement TEXT NOT NULL,
+            unlocked_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(user_id,title)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS onyx_achievement_equipped(
+            user_id BIGINT PRIMARY KEY,
+            title TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS onyx_achievement_seen_commands(
+            user_id BIGINT NOT NULL,
+            command_name TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'other',
+            PRIMARY KEY(user_id,command_name)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS onyx_achievement_seen_guilds(
+            user_id BIGINT NOT NULL,
+            guild_id BIGINT NOT NULL,
+            PRIMARY KEY(user_id,guild_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS onyx_achievement_seen_days(
+            user_id BIGINT NOT NULL,
+            active_day TEXT NOT NULL,
+            PRIMARY KEY(user_id,active_day)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS onyx_achievement_secret_unlocks(
+            user_id BIGINT NOT NULL,
+            secret_id TEXT NOT NULL,
+            unlocked_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            source TEXT NOT NULL DEFAULT 'discovery',
+            PRIMARY KEY(user_id,secret_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS onyx_achievement_secret_state(
+            user_id BIGINT PRIMARY KEY,
+            last_activity_at BIGINT,
+            last_command TEXT,
+            repeat_count INTEGER NOT NULL DEFAULT 0
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS onyx_achievement_arcade_games(
+            user_id BIGINT NOT NULL,
+            game TEXT NOT NULL,
+            won INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(user_id,game)
+        )
+        """,
     ]
 
     for sql in ddl:
@@ -33,7 +114,11 @@ async def ensure_tables(db):
 
 async def get_metric(db, uid, key):
     row = await db.fetchone(
-        "SELECT value FROM onyx_achievement_metrics WHERE user_id=? AND metric=?",
+        """
+        SELECT value
+        FROM onyx_achievement_metrics
+        WHERE user_id=? AND metric=?
+        """,
         (int(uid), key),
     )
     return int(row["value"]) if row else 0
@@ -55,11 +140,18 @@ async def set_metric(db, uid, key, value):
 
 
 async def add_metric(db, uid, key, amount=1):
-    await set_metric(
-        db,
-        uid,
-        key,
-        await get_metric(db, uid, key) + int(amount),
+    """Atomically increment a metric without losing concurrent updates."""
+    await db.execute(
+        """
+        INSERT INTO onyx_achievement_metrics
+            (user_id, metric, value, updated_at)
+        VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id, metric)
+        DO UPDATE SET
+            value=onyx_achievement_metrics.value + excluded.value,
+            updated_at=CURRENT_TIMESTAMP
+        """,
+        (int(uid), key, int(amount)),
     )
 
 
@@ -90,146 +182,257 @@ async def get_titles(db, uid):
 
 async def get_equipped_title(db, uid):
     row = await db.fetchone(
-        "SELECT title FROM onyx_achievement_equipped WHERE user_id=?",
+        """
+        SELECT title
+        FROM onyx_achievement_equipped
+        WHERE user_id=?
+        """,
         (int(uid),),
     )
     return row["title"] if row else None
 
 
-async def evaluate(bot, uid, guild=None, member=None, source="automatic"):
-    db = bot.db
+async def _award_achievement_xp(bot, uid, achievement_id, definition):
+    """Attempt an idempotent XP reward for an achievement."""
+    try:
+        levels = bot.get_cog("Levels")
+        xp_rewards = bot.get_cog("XPRewards")
 
-    already = {
-        row["achievement_id"]
-        for row in await get_unlocks(db, uid)
+        if levels is None or xp_rewards is None:
+            return
+
+        settings = await levels.get_leveling_settings()
+
+        if not settings.get("achievement_enabled", True):
+            return
+
+        tier = str(definition.get("tier", "Bronze")).casefold()
+        setting_key = TIER_XP_SETTINGS.get(
+            tier,
+            "achievement_bronze_xp",
+        )
+
+        amount = int(settings.get(setting_key, 0) or 0)
+
+        if amount <= 0:
+            return
+
+        # XPRewards uses this event key to prevent duplicate XP payouts.
+        await xp_rewards.award_activity(
+            user_id=int(uid),
+            reward_key="achievement_unlock",
+            base_amount=amount,
+            event_key=f"achievement:{int(uid)}:{achievement_id}",
+        )
+
+    except Exception:
+        log.exception(
+            "Could not award achievement XP for user %s, achievement %s",
+            uid,
+            achievement_id,
+        )
+
+
+async def _award_achievement_credits(
+    db,
+    uid,
+    achievement_id,
+    definition,
+    reward_paid,
+):
+    """Pay or recover a credit reward using its unique transaction reference."""
+    reward = int(definition.get("reward", 0) or 0)
+
+    if reward <= 0 or reward_paid >= reward:
+        return
+
+    if (
+        getattr(db, "backend", None) != "postgres"
+        or not getattr(db, "pool", None)
+    ):
+        log.warning(
+            "Achievement %s for user %s has a credit reward of %s, "
+            "but the active database does not support the ONYX Credits "
+            "payout connection. The reward remains pending.",
+            achievement_id,
+            uid,
+            reward,
+        )
+        return
+
+    try:
+        from currency_system import grant_credits
+
+        async with db.pool.acquire() as conn:
+            async with conn.transaction():
+                result = await grant_credits(
+                    conn,
+                    int(uid),
+                    reward,
+                    source="achievement_reward",
+                    description=(
+                        f"ONYX Achievement: {definition['name']}"
+                    ),
+                    reference_id=f"achievement:{achievement_id}",
+                )
+
+                # A duplicate means the original credit transaction already
+                # succeeded. Mark it paid instead of attempting another grant.
+                if result.get("ok") or result.get("duplicate"):
+                    await conn.execute(
+                        """
+                        UPDATE onyx_achievement_unlocks
+                        SET reward_paid=$1
+                        WHERE user_id=$2 AND achievement_id=$3
+                        """,
+                        reward,
+                        int(uid),
+                        achievement_id,
+                    )
+                else:
+                    log.error(
+                        "Achievement credit payout returned an unexpected "
+                        "result for user %s, achievement %s: %s",
+                        uid,
+                        achievement_id,
+                        result,
+                    )
+
+    except Exception:
+        log.exception(
+            "Could not award achievement credits for user %s, achievement %s",
+            uid,
+            achievement_id,
+        )
+
+
+async def _ensure_achievement_title(db, uid, achievement_id, definition):
+    """Restore a missing title record for an unlocked achievement."""
+    title = definition.get("title")
+
+    if not title:
+        return
+
+    try:
+        await db.execute(
+            """
+            INSERT INTO onyx_achievement_titles
+                (user_id, title, source_achievement)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id, title) DO NOTHING
+            """,
+            (int(uid), title, achievement_id),
+        )
+    except Exception:
+        log.exception(
+            "Could not ensure title for user %s, achievement %s",
+            uid,
+            achievement_id,
+        )
+
+
+async def evaluate(bot, uid, guild=None, member=None, source="automatic"):
+    """
+    Evaluate visible achievements and recover pending rewards.
+
+    Existing unlocks are deliberately checked again for incomplete rewards.
+    Unlock notifications are sent only when a new unlock is recorded.
+    """
+    db = bot.db
+    uid = int(uid)
+
+    existing_rows = await get_unlocks(db, uid)
+    existing = {
+        row["achievement_id"]: row
+        for row in existing_rows
     }
 
     new = []
 
     for achievement_id, definition in ACHIEVEMENTS.items():
-        if achievement_id in already:
-            continue
+        unlock_row = existing.get(achievement_id)
 
-        if await get_metric(db, uid, definition["metric"]) < int(
-            definition["target"]
-        ):
-            continue
+        if unlock_row is None:
+            primary_value = await get_metric(
+                db,
+                uid,
+                definition["metric"],
+            )
 
-        extra_metric = definition.get("extra_metric")
+            if primary_value < int(definition["target"]):
+                continue
 
-        if extra_metric and await get_metric(db, uid, extra_metric) < int(
-            definition.get("extra_target", 0)
-        ):
-            continue
+            extra_metric = definition.get("extra_metric")
 
-        inserted = await db.fetchone(
-            """
-            INSERT INTO onyx_achievement_unlocks
-                (user_id, achievement_id, reward_paid, source)
-            VALUES (?, ?, 0, ?)
-            ON CONFLICT(user_id, achievement_id) DO NOTHING
-            RETURNING achievement_id
-            """,
-            (int(uid), achievement_id, source),
+            if extra_metric:
+                extra_value = await get_metric(
+                    db,
+                    uid,
+                    extra_metric,
+                )
+
+                if extra_value < int(
+                    definition.get("extra_target", 0)
+                ):
+                    continue
+
+            inserted = await db.fetchone(
+                """
+                INSERT INTO onyx_achievement_unlocks
+                    (user_id, achievement_id, reward_paid, source)
+                VALUES (?, ?, 0, ?)
+                ON CONFLICT(user_id, achievement_id) DO NOTHING
+                RETURNING achievement_id
+                """,
+                (uid, achievement_id, source),
+            )
+
+            if not inserted:
+                # Another evaluation may have unlocked it concurrently.
+                # Fetch its record so any pending rewards can still recover.
+                unlock_row = await db.fetchone(
+                    """
+                    SELECT achievement_id, unlocked_at, reward_paid, source
+                    FROM onyx_achievement_unlocks
+                    WHERE user_id=? AND achievement_id=?
+                    """,
+                    (uid, achievement_id),
+                )
+
+                if not unlock_row:
+                    continue
+            else:
+                unlock_row = {
+                    "achievement_id": achievement_id,
+                    "reward_paid": 0,
+                    "source": source,
+                }
+                new.append((achievement_id, definition))
+
+        # Retry-safe XP: XPRewards deduplicates this achievement's event key.
+        await _award_achievement_xp(
+            bot,
+            uid,
+            achievement_id,
+            definition,
         )
 
-        if not inserted:
-            continue
+        # Retry-safe credits: the transaction reference prevents double pay.
+        await _award_achievement_credits(
+            db,
+            uid,
+            achievement_id,
+            definition,
+            int(unlock_row.get("reward_paid", 0) or 0),
+        )
 
-        # Award configurable XP only for a newly unlocked achievement.
-        # The website controls both the global toggle and each tier amount.
-        try:
-            levels = bot.get_cog("Levels")
-            xp_rewards = bot.get_cog("XPRewards")
-
-            if levels is not None and xp_rewards is not None:
-                settings = await levels.get_leveling_settings()
-
-                if settings.get("achievement_enabled", True):
-                    tier = str(
-                        definition.get("tier", "Bronze")
-                    ).casefold()
-
-                    tier_settings = {
-                        "bronze": "achievement_bronze_xp",
-                        "silver": "achievement_silver_xp",
-                        "gold": "achievement_gold_xp",
-                        "diamond": "achievement_diamond_xp",
-                    }
-
-                    setting_key = tier_settings.get(
-                        tier,
-                        "achievement_bronze_xp",
-                    )
-
-                    tier_xp = int(settings.get(setting_key, 0))
-
-                    if tier_xp > 0:
-                        await xp_rewards.award_activity(
-                            user_id=int(uid),
-                            reward_key="achievement_unlock",
-                            base_amount=tier_xp,
-                            event_key=f"achievement:{uid}:{achievement_id}",
-                        )
-
-        except Exception:
-            import logging
-
-            logging.getLogger(__name__).exception(
-                "Could not award achievement XP for %s",
-                achievement_id,
-            )
-
-        # Preserve the existing achievement credit reward.
-        reward = int(definition.get("reward", 0) or 0)
-
-        if (
-            reward
-            and getattr(db, "backend", None) == "postgres"
-            and getattr(db, "pool", None)
-        ):
-            from currency_system import grant_credits
-
-            async with db.pool.acquire() as conn:
-                async with conn.transaction():
-                    paid = await grant_credits(
-                        conn,
-                        int(uid),
-                        reward,
-                        source="achievement_reward",
-                        description=f"ONYX Achievement: {definition['name']}",
-                        reference_id=f"achievement:{achievement_id}",
-                    )
-
-                    if paid.get("ok"):
-                        await conn.execute(
-                            """
-                            UPDATE onyx_achievement_unlocks
-                            SET reward_paid=$1
-                            WHERE user_id=$2 AND achievement_id=$3
-                            """,
-                            reward,
-                            int(uid),
-                            achievement_id,
-                        )
-                    else:
-                        raise RuntimeError(
-                            "Could not grant ONYX achievement reward"
-                        )
-
-        # Preserve the existing title reward.
-        if definition.get("title"):
-            await db.execute(
-                """
-                INSERT INTO onyx_achievement_titles
-                    (user_id, title, source_achievement)
-                VALUES (?, ?, ?)
-                ON CONFLICT(user_id, title) DO NOTHING
-                """,
-                (int(uid), definition["title"], achievement_id),
-            )
-
-        new.append((achievement_id, definition))
+        # Titles are also restored idempotently if a previous attempt failed.
+        await _ensure_achievement_title(
+            db,
+            uid,
+            achievement_id,
+            definition,
+        )
 
     if new:
         await notify(member, guild, new)
@@ -245,7 +448,7 @@ async def notify(member, guild, new):
     message = (
         "🏆 **You unlocked an ONYX achievement!**\n"
         "Your achievement collection has been updated.\n\n"
-        f"View your achievements and progress on the ONYX website:\n"
+        "View your achievements and progress on the ONYX website:\n"
         f"{ACHIEVEMENTS_URL}"
     )
 
@@ -299,7 +502,11 @@ async def record_command(bot, ctx):
     metrics = [
         (
             "unique_commands",
-            "SELECT COUNT(*) AS n FROM onyx_achievement_seen_commands WHERE user_id=?",
+            """
+            SELECT COUNT(*) AS n
+            FROM onyx_achievement_seen_commands
+            WHERE user_id=?
+            """,
         ),
         (
             "unique_utility_commands",
@@ -311,11 +518,19 @@ async def record_command(bot, ctx):
         ),
         (
             "active_guilds",
-            "SELECT COUNT(*) AS n FROM onyx_achievement_seen_guilds WHERE user_id=?",
+            """
+            SELECT COUNT(*) AS n
+            FROM onyx_achievement_seen_guilds
+            WHERE user_id=?
+            """,
         ),
         (
             "active_days",
-            "SELECT COUNT(*) AS n FROM onyx_achievement_seen_days WHERE user_id=?",
+            """
+            SELECT COUNT(*) AS n
+            FROM onyx_achievement_seen_days
+            WHERE user_id=?
+            """,
         ),
     ]
 
@@ -360,11 +575,19 @@ async def record_message(bot, message):
     metrics = [
         (
             "active_guilds",
-            "SELECT COUNT(*) AS n FROM onyx_achievement_seen_guilds WHERE user_id=?",
+            """
+            SELECT COUNT(*) AS n
+            FROM onyx_achievement_seen_guilds
+            WHERE user_id=?
+            """,
         ),
         (
             "active_days",
-            "SELECT COUNT(*) AS n FROM onyx_achievement_seen_days WHERE user_id=?",
+            """
+            SELECT COUNT(*) AS n
+            FROM onyx_achievement_seen_days
+            WHERE user_id=?
+            """,
         ),
     ]
 
@@ -380,7 +603,14 @@ async def record_message(bot, message):
     )
 
 
-async def record_level(bot, user_id, level, prestige=0, guild=None, member=None):
+async def record_level(
+    bot,
+    user_id,
+    level,
+    prestige=0,
+    guild=None,
+    member=None,
+):
     await set_metric(bot.db, user_id, "level", level)
     await set_metric(bot.db, user_id, "prestige", prestige)
 
