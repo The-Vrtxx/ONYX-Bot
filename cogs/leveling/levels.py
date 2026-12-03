@@ -97,7 +97,8 @@ class PrestigeChoiceView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.user_id:
             await interaction.response.send_message(
-                "This Prestige choice belongs to another user.", ephemeral=True
+                "This Prestige choice belongs to another user.",
+                ephemeral=True,
             )
             return False
         return True
@@ -110,7 +111,8 @@ class PrestigeChoiceView(discord.ui.View):
     ):
         if self.finished:
             return await interaction.response.send_message(
-                "This choice has already been handled.", ephemeral=True
+                "This choice has already been handled.",
+                ephemeral=True,
             )
 
         if not await self.cog.feature_enabled("prestige"):
@@ -149,7 +151,9 @@ class PrestigeChoiceView(discord.ui.View):
         )
 
     @discord.ui.button(
-        label="Stay at Level 60", style=discord.ButtonStyle.secondary, emoji="🛡️"
+        label="Stay at Level 60",
+        style=discord.ButtonStyle.secondary,
+        emoji="🛡️",
     )
     async def stay(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -179,7 +183,8 @@ class ConfirmGlobalResetView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Only the bot owner can confirm this action.", ephemeral=True
+                "Only the bot owner can confirm this action.",
+                ephemeral=True,
             )
             return False
         return True
@@ -204,7 +209,8 @@ class ConfirmGlobalResetView(discord.ui.View):
         )
 
     @discord.ui.button(
-        label="Cancel", style=discord.ButtonStyle.secondary
+        label="Cancel",
+        style=discord.ButtonStyle.secondary,
     )
     async def cancel(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -233,27 +239,21 @@ class Levels(commands.Cog):
             "max_xp": GLOBAL_MAX_XP,
             "cooldown_seconds": GLOBAL_XP_COOLDOWN,
             "double_xp_enabled": False,
-
             "voice_enabled": True,
             "voice_xp": 25,
             "voice_interval_minutes": 5,
             "voice_daily_cap": 240,
-
             "reaction_enabled": True,
             "reaction_xp": 10,
             "reaction_daily_cap": 50,
-
             "daily_enabled": True,
             "daily_xp": 250,
-
             "weekly_enabled": True,
             "weekly_xp": 800,
-
             "arcade_enabled": True,
             "arcade_win_xp": 30,
             "arcade_loss_xp": 15,
             "arcade_push_xp": 15,
-
             "achievement_enabled": True,
             "achievement_bronze_xp": 100,
             "achievement_silver_xp": 200,
@@ -301,12 +301,23 @@ class Levels(commands.Cog):
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+
+        await self.bot.db.execute("""
+            CREATE TABLE IF NOT EXISTS onyx_xp_award_events (
+                event_key TEXT PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                amount BIGINT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
         await self.bot.db.execute("""
             CREATE TABLE IF NOT EXISTS onyx_prestige_wallet (
                 user_id BIGINT PRIMARY KEY,
                 tokens INTEGER NOT NULL DEFAULT 0
             )
         """)
+
         await self.bot.db.execute("""
             CREATE TABLE IF NOT EXISTS onyx_profile_equipped (
                 user_id BIGINT PRIMARY KEY,
@@ -350,6 +361,7 @@ class Levels(commands.Cog):
                 completed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+
         await self.bot.db.execute(
             "INSERT INTO onyx_level_migrations (migration_key) VALUES (?) "
             "ON CONFLICT(migration_key) DO NOTHING",
@@ -467,7 +479,8 @@ class Levels(commands.Cog):
 
     async def profile(self, user_id: int):
         row = await self.bot.db.fetchone(
-            "SELECT * FROM onyx_global_levels WHERE user_id=?", (user_id,)
+            "SELECT * FROM onyx_global_levels WHERE user_id=?",
+            (user_id,),
         )
         if row is None:
             await self.bot.db.execute(
@@ -476,7 +489,8 @@ class Levels(commands.Cog):
                 (user_id,),
             )
             row = await self.bot.db.fetchone(
-                "SELECT * FROM onyx_global_levels WHERE user_id=?", (user_id,)
+                "SELECT * FROM onyx_global_levels WHERE user_id=?",
+                (user_id,),
             )
         return row
 
@@ -500,7 +514,8 @@ class Levels(commands.Cog):
 
     async def prestige_tokens(self, user_id: int) -> int:
         wallet = await self.bot.db.fetchone(
-            "SELECT tokens FROM onyx_prestige_wallet WHERE user_id=?", (user_id,)
+            "SELECT tokens FROM onyx_prestige_wallet WHERE user_id=?",
+            (user_id,),
         )
         return int(wallet["tokens"]) if wallet else 0
 
@@ -511,7 +526,8 @@ class Levels(commands.Cog):
             (user_id,),
         )
         row = await self.bot.db.fetchone(
-            "SELECT * FROM onyx_profile_equipped WHERE user_id=?", (user_id,)
+            "SELECT * FROM onyx_profile_equipped WHERE user_id=?",
+            (user_id,),
         )
         return dict(row) if row is not None else {}
 
@@ -580,43 +596,113 @@ class Levels(commands.Cog):
             await self.sync_achievement_progress(user_id)
             return True
 
-    async def add_xp(self, user_id: int, amount: int):
+    async def add_xp(
+        self,
+        user_id: int,
+        amount: int,
+        event_key: str | None = None,
+    ):
+        """Add XP atomically, optionally guaranteeing one award per event.
+
+        When event_key is supplied, its receipt and the XP/profile update are
+        committed in the same database transaction. Repeating the same key
+        cannot award XP or lifetime XP twice.
+        """
+        user_id = int(user_id)
+        amount = int(amount)
+
+        if amount < 0:
+            raise ValueError("XP amount cannot be negative.")
+
+        if event_key is not None:
+            event_key = str(event_key).strip()
+            if not event_key:
+                raise ValueError("XP event_key cannot be blank.")
+
         async with self._xp_lock:
-            old = await self.profile(user_id)
-            xp = int(old["xp"]) + amount
-            level = int(old["level"])
-            master_level = int(old["master_level"])
-            gained_levels = 0
+            async with self.bot.db.transaction() as tx:
+                await tx.execute(
+                    """
+                    INSERT INTO onyx_global_levels (user_id)
+                    VALUES (?)
+                    ON CONFLICT(user_id) DO NOTHING
+                    """,
+                    (user_id,),
+                )
 
-            if not old["master_mode"]:
-                while level < MAX_LEVEL and xp >= xp_needed(level):
-                    xp -= xp_needed(level)
-                    level += 1
-                    gained_levels += 1
-                if level >= MAX_LEVEL:
-                    xp = 0
-            else:
-                while (
-                    master_level < MAX_MASTER_LEVEL
-                    and xp >= xp_needed(master_level)
-                ):
-                    xp -= xp_needed(master_level)
-                    master_level += 1
-                    gained_levels += 1
-                if master_level >= MAX_MASTER_LEVEL:
-                    xp = 0
+                if event_key is not None:
+                    inserted = await tx.fetchone(
+                        """
+                        INSERT INTO onyx_xp_award_events
+                            (event_key, user_id, amount)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(event_key) DO NOTHING
+                        RETURNING event_key
+                        """,
+                        (event_key, user_id, amount),
+                    )
 
-            await self.bot.db.execute(
-                """
-                UPDATE onyx_global_levels
-                SET xp=?, level=?, master_level=?,
-                    lifetime_xp=lifetime_xp+?, updated_at=CURRENT_TIMESTAMP
-                WHERE user_id=?
-                """,
-                (xp, level, master_level, amount, user_id),
-            )
-            new = await self.profile(user_id)
+                    if not inserted:
+                        current = await tx.fetchone(
+                            """
+                            SELECT * FROM onyx_global_levels
+                            WHERE user_id=?
+                            """,
+                            (user_id,),
+                        )
+                        return current, current, 0
 
+                old = await tx.fetchone(
+                    """
+                    SELECT * FROM onyx_global_levels
+                    WHERE user_id=?
+                    """,
+                    (user_id,),
+                )
+
+                xp = int(old["xp"]) + amount
+                level = int(old["level"])
+                master_level = int(old["master_level"])
+                gained_levels = 0
+
+                if not old["master_mode"]:
+                    while level < MAX_LEVEL and xp >= xp_needed(level):
+                        xp -= xp_needed(level)
+                        level += 1
+                        gained_levels += 1
+                    if level >= MAX_LEVEL:
+                        xp = 0
+                else:
+                    while (
+                        master_level < MAX_MASTER_LEVEL
+                        and xp >= xp_needed(master_level)
+                    ):
+                        xp -= xp_needed(master_level)
+                        master_level += 1
+                        gained_levels += 1
+                    if master_level >= MAX_MASTER_LEVEL:
+                        xp = 0
+
+                await tx.execute(
+                    """
+                    UPDATE onyx_global_levels
+                    SET xp=?, level=?, master_level=?,
+                        lifetime_xp=lifetime_xp+?, updated_at=CURRENT_TIMESTAMP
+                    WHERE user_id=?
+                    """,
+                    (xp, level, master_level, amount, user_id),
+                )
+
+                new = await tx.fetchone(
+                    """
+                    SELECT * FROM onyx_global_levels
+                    WHERE user_id=?
+                    """,
+                    (user_id,),
+                )
+
+            # Sync only after commit. A sync failure must never cause an
+            # already-committed XP award to be repeated.
             if gained_levels:
                 await self.sync_achievement_progress(user_id)
 
@@ -937,7 +1023,8 @@ class Levels(commands.Cog):
             return await ctx.send("Mention a Discord user or provide their user ID.")
 
         await self.bot.db.execute(
-            "DELETE FROM onyx_global_levels WHERE user_id=?", (user.id,)
+            "DELETE FROM onyx_global_levels WHERE user_id=?",
+            (user.id,),
         )
         await ctx.send(
             f"✅ Global leveling profile for {user.mention} has been reset. "
