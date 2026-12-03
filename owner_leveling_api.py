@@ -9,6 +9,7 @@ DEFAULT_SETTINGS = {
     "max_xp": 25,
     "cooldown_seconds": 60,
     "double_xp_enabled": False,
+    "rankup_announcements_enabled": True,
 
     "voice_enabled": True,
     "voice_xp": 25,
@@ -63,8 +64,10 @@ NUMERIC_LIMITS = {
     "achievement_diamond_xp": (0, 1000000),
 }
 
+
 BOOLEAN_FIELDS = {
     "double_xp_enabled",
+    "rankup_announcements_enabled",
     "voice_enabled",
     "reaction_enabled",
     "daily_enabled",
@@ -90,6 +93,8 @@ async def ensure_leveling_settings_table(conn):
     """)
 
     columns = {
+        "rankup_announcements_enabled": "BOOLEAN NOT NULL DEFAULT TRUE",
+
         "voice_enabled": "BOOLEAN NOT NULL DEFAULT TRUE",
         "voice_xp": "INTEGER NOT NULL DEFAULT 25",
         "voice_interval_minutes": "INTEGER NOT NULL DEFAULT 5",
