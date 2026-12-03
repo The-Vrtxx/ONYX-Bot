@@ -1,5 +1,6 @@
 
 """ONYX XP Rewards
+
 Daily and weekly XP claims, voice XP, reaction XP, and shared reward tracking.
 
 Reward amounts and activity toggles are read from the existing global
@@ -72,8 +73,10 @@ class XPRewards(commands.Cog):
 
     async def get_levels(self):
         levels = self.bot.get_cog("Levels")
+
         if levels is None:
             raise RuntimeError("The ONYX Levels cog is not loaded.")
+
         return levels
 
     async def get_settings(self):
@@ -90,6 +93,61 @@ class XPRewards(commands.Cog):
             else int(amount)
         )
 
+    async def _rollback_activity_event(
+        self,
+        event_key,
+        user_id,
+        reward_key,
+        period_key,
+        reserved_amount,
+    ):
+        """Remove a failed event reservation and refund its daily cap."""
+
+        try:
+            await self.bot.db.execute(
+                """
+                DELETE FROM onyx_xp_reward_events
+                WHERE event_key=?
+                """,
+                (event_key,),
+            )
+
+        except Exception:
+            log.exception(
+                "Could not remove failed XP event reservation: %s",
+                event_key,
+            )
+
+        if reserved_amount <= 0 or period_key is None:
+            return
+
+        try:
+            await self.bot.db.execute(
+                """
+                UPDATE onyx_xp_reward_limits
+                SET amount = CASE
+                    WHEN amount >= ? THEN amount - ?
+                    ELSE 0
+                END
+                WHERE user_id=?
+                  AND reward_key=?
+                  AND period_key=?
+                """,
+                (
+                    reserved_amount,
+                    reserved_amount,
+                    user_id,
+                    reward_key,
+                    period_key,
+                ),
+            )
+
+        except Exception:
+            log.exception(
+                "Could not refund daily XP cap for event %s",
+                event_key,
+            )
+
     async def award_activity(
         self,
         user_id,
@@ -98,7 +156,11 @@ class XPRewards(commands.Cog):
         event_key=None,
         daily_cap=None,
     ):
-        """Award XP once per event, optionally respecting a daily cap."""
+        """Award XP once per event, optionally respecting a daily cap.
+
+        Failed XP operations release their event reservation and refund
+        any daily-cap amount reserved by this attempt.
+        """
 
         user_id = int(user_id)
         levels = await self.get_levels()
@@ -109,7 +171,11 @@ class XPRewards(commands.Cog):
         settings = await levels.get_leveling_settings()
 
         activity_settings = {
-            "voice": ("voice_enabled", "voice_xp", "voice_daily_cap"),
+            "voice": (
+                "voice_enabled",
+                "voice_xp",
+                "voice_daily_cap",
+            ),
             "reaction": (
                 "reaction_enabled",
                 "reaction_xp",
@@ -142,17 +208,26 @@ class XPRewards(commands.Cog):
             )
 
         existing = await self.bot.db.fetchone(
-            "SELECT event_key FROM onyx_xp_reward_events WHERE event_key=?",
+            """
+            SELECT event_key
+            FROM onyx_xp_reward_events
+            WHERE event_key=?
+            """,
             (event_key,),
         )
 
         if existing:
             return False
 
-        amount = await self.apply_double_xp(base_amount, settings)
+        amount = await self.apply_double_xp(
+            base_amount,
+            settings,
+        )
+
+        period_key = None
 
         if daily_cap is not None:
-            day = utc_day()
+            period_key = utc_day()
 
             current = await self.bot.db.fetchone(
                 """
@@ -160,17 +235,27 @@ class XPRewards(commands.Cog):
                 FROM onyx_xp_reward_limits
                 WHERE user_id=? AND reward_key=? AND period_key=?
                 """,
-                (user_id, reward_key, day),
+                (user_id, reward_key, period_key),
             )
 
-            already_earned = int(current["amount"]) if current else 0
-            remaining = max(0, int(daily_cap) - already_earned)
+            already_earned = (
+                int(current["amount"])
+                if current
+                else 0
+            )
+
+            remaining = max(
+                0,
+                int(daily_cap) - already_earned,
+            )
 
             amount = min(amount, remaining)
 
             if amount <= 0:
                 return False
 
+        # Claim the event key first. Concurrent attempts using the
+        # same event key cannot both proceed.
         inserted = await self.bot.db.fetchone(
             """
             INSERT INTO onyx_xp_reward_events
@@ -179,27 +264,67 @@ class XPRewards(commands.Cog):
             ON CONFLICT(event_key) DO NOTHING
             RETURNING event_key
             """,
-            (event_key, user_id, reward_key, base_amount, amount),
+            (
+                event_key,
+                user_id,
+                reward_key,
+                base_amount,
+                amount,
+            ),
         )
 
         if not inserted:
             return False
 
-        if daily_cap is not None:
-            await self.bot.db.execute(
-                """
-                INSERT INTO onyx_xp_reward_limits
-                    (user_id, reward_key, period_key, amount)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(user_id, reward_key, period_key)
-                DO UPDATE SET amount =
-                    onyx_xp_reward_limits.amount + excluded.amount
-                """,
-                (user_id, reward_key, utc_day(), amount),
+        reserved_amount = 0
+
+        try:
+            # Reserve daily-cap space only after successfully claiming
+            # the unique event key.
+            if daily_cap is not None:
+                await self.bot.db.execute(
+                    """
+                    INSERT INTO onyx_xp_reward_limits
+                        (user_id, reward_key, period_key, amount)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(user_id, reward_key, period_key)
+                    DO UPDATE SET amount =
+                        onyx_xp_reward_limits.amount + excluded.amount
+                    """,
+                    (
+                        user_id,
+                        reward_key,
+                        period_key,
+                        amount,
+                    ),
+                )
+
+                reserved_amount = amount
+
+            # If this fails, the event key and cap reservation are
+            # rolled back so a future attempt can retry.
+            await levels.add_xp(user_id, amount)
+
+            return True
+
+        except Exception:
+            log.exception(
+                "XP activity award failed for user %s, "
+                "reward %s, event %s. Releasing reservation for retry.",
+                user_id,
+                reward_key,
+                event_key,
             )
 
-        await levels.add_xp(user_id, amount)
-        return True
+            await self._rollback_activity_event(
+                event_key=event_key,
+                user_id=user_id,
+                reward_key=reward_key,
+                period_key=period_key,
+                reserved_amount=reserved_amount,
+            )
+
+            raise
 
     async def claim_period_reward(
         self,
@@ -225,7 +350,9 @@ class XPRewards(commands.Cog):
         }
 
         if reward_key not in reward_settings:
-            return await ctx.send("This XP reward is not configured.")
+            return await ctx.send(
+                "This XP reward is not configured."
+            )
 
         enabled_key, amount_key = reward_settings[reward_key]
 
@@ -258,7 +385,10 @@ class XPRewards(commands.Cog):
                 f"for this period."
             )
 
-        awarded = await self.apply_double_xp(amount, settings)
+        awarded = await self.apply_double_xp(
+            amount,
+            settings,
+        )
 
         await levels.add_xp(user_id, awarded)
 
@@ -270,6 +400,7 @@ class XPRewards(commands.Cog):
     @commands.command(name="xpdaily")
     async def xpdaily(self, ctx):
         """Claim your daily XP reward."""
+
         await self.claim_period_reward(
             ctx,
             "daily",
@@ -281,6 +412,7 @@ class XPRewards(commands.Cog):
     @commands.command(name="xpweekly")
     async def xpweekly(self, ctx):
         """Claim your weekly XP reward."""
+
         await self.claim_period_reward(
             ctx,
             "weekly",
@@ -305,8 +437,10 @@ class XPRewards(commands.Cog):
                 return
 
             interval_minutes = max(
-                1, int(settings.get("voice_interval_minutes", 5))
+                1,
+                int(settings.get("voice_interval_minutes", 5)),
             )
+
             interval_seconds = interval_minutes * 60
 
             interval_bucket = (
@@ -321,6 +455,7 @@ class XPRewards(commands.Cog):
                             continue
 
                         voice = member.voice
+
                         if voice is None:
                             continue
 
@@ -341,8 +476,12 @@ class XPRewards(commands.Cog):
                                 event_key=(
                                     f"voice:{member.id}:{interval_bucket}"
                                 ),
-                                daily_cap=settings.get("voice_daily_cap", 240),
+                                daily_cap=settings.get(
+                                    "voice_daily_cap",
+                                    240,
+                                ),
                             )
+
                         except Exception:
                             log.exception(
                                 "Could not award voice XP to user %s",
@@ -379,6 +518,7 @@ class XPRewards(commands.Cog):
                 ),
                 daily_cap=50,
             )
+
         except Exception:
             log.exception(
                 "Could not award reaction XP to user %s",
