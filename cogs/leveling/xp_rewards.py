@@ -233,12 +233,11 @@ class XPRewards(commands.Cog):
         new_row = None
         gained_levels = 0
 
-        # Consistent lock order: XP lock first, then database transaction.
+        # Shared XP lock first, then database transaction.
         async with levels._xp_lock:
             try:
                 async with self.bot.db.transaction() as tx:
 
-                    # Create a unique receipt for this activity event.
                     inserted = await tx.fetchone(
                         """
                         INSERT INTO onyx_xp_reward_events
@@ -287,8 +286,6 @@ class XPRewards(commands.Cog):
                         if not reserved:
                             raise DailyCapReached()
 
-                    # The event receipt, cap reservation, and XP update
-                    # all belong to this same transaction.
                     old_row, new_row, gained_levels = (
                         await levels.add_xp_in_transaction(
                             tx,
@@ -301,9 +298,9 @@ class XPRewards(commands.Cog):
             except DailyCapReached:
                 return False
 
-            # The transaction has committed successfully here.
-            if gained_levels:
-                await levels.sync_achievement_progress(user_id)
+        # Transaction committed and XP lock released.
+        if gained_levels:
+            await levels.sync_achievement_progress(user_id)
 
         if reward_key == "arcade":
             return self.build_award_result(
@@ -366,6 +363,9 @@ class XPRewards(commands.Cog):
             f"period-reward:{user_id}:{reward_key}:{period_key}"
         )
 
+        gained_levels = 0
+        already_claimed = False
+
         # Claim receipt and XP award commit or roll back together.
         async with levels._xp_lock:
             async with self.bot.db.transaction() as tx:
@@ -382,10 +382,7 @@ class XPRewards(commands.Cog):
 
                 if not inserted:
                     already_claimed = True
-                    gained_levels = 0
                 else:
-                    already_claimed = False
-
                     _, _, gained_levels = (
                         await levels.add_xp_in_transaction(
                             tx,
@@ -395,14 +392,15 @@ class XPRewards(commands.Cog):
                         )
                     )
 
-            if already_claimed:
-                return await ctx.send(
-                    f"You have already claimed your **{label} XP** "
-                    "reward for this period."
-                )
+        # The transaction has committed and the shared lock is released.
+        if already_claimed:
+            return await ctx.send(
+                f"You have already claimed your **{label} XP** "
+                "reward for this period."
+            )
 
-            if gained_levels:
-                await levels.sync_achievement_progress(user_id)
+        if gained_levels:
+            await levels.sync_achievement_progress(user_id)
 
         await ctx.send(
             f"🎉 {ctx.author.mention}, you claimed your **{label} reward!**\n"
@@ -413,25 +411,39 @@ class XPRewards(commands.Cog):
     async def xpdaily(self, ctx):
         """Claim your daily XP reward."""
 
-        await self.claim_period_reward(
-            ctx,
-            "daily",
-            utc_day(),
-            250,
-            "Daily",
-        )
+        try:
+            await self.claim_period_reward(
+                ctx,
+                "daily",
+                utc_day(),
+                250,
+                "Daily",
+            )
+        except Exception:
+            log.exception(
+                "Daily XP claim failed | user=%s",
+                ctx.author.id,
+            )
+            raise
 
     @commands.command(name="xpweekly")
     async def xpweekly(self, ctx):
         """Claim your weekly XP reward."""
 
-        await self.claim_period_reward(
-            ctx,
-            "weekly",
-            utc_week(),
-            800,
-            "Weekly",
-        )
+        try:
+            await self.claim_period_reward(
+                ctx,
+                "weekly",
+                utc_week(),
+                800,
+                "Weekly",
+            )
+        except Exception:
+            log.exception(
+                "Weekly XP claim failed | user=%s",
+                ctx.author.id,
+            )
+            raise
 
     @tasks.loop(seconds=30)
     async def voice_rewards(self):
