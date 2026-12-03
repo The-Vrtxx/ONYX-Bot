@@ -239,6 +239,7 @@ class Levels(commands.Cog):
             "max_xp": GLOBAL_MAX_XP,
             "cooldown_seconds": GLOBAL_XP_COOLDOWN,
             "double_xp_enabled": False,
+            "rankup_announcements_enabled": True,
             "voice_enabled": True,
             "voice_xp": 25,
             "voice_interval_minutes": 5,
@@ -346,6 +347,11 @@ class Levels(commands.Cog):
             ADD COLUMN IF NOT EXISTS double_xp_enabled
             BOOLEAN NOT NULL DEFAULT FALSE
         """)
+        await self.bot.db.execute("""
+            ALTER TABLE onyx_global_level_settings
+            ADD COLUMN IF NOT EXISTS rankup_announcements_enabled
+            BOOLEAN NOT NULL DEFAULT TRUE
+        """) 
 
         await self.bot.db.execute("""
             INSERT INTO onyx_global_level_settings (
@@ -407,6 +413,7 @@ class Levels(commands.Cog):
                         "weekly_enabled",
                         "arcade_enabled",
                         "achievement_enabled",
+                        "rankup_announcements_enabled", 
                     }
 
                     for key, default in defaults.items():
@@ -860,7 +867,10 @@ class Levels(commands.Cog):
                 new["lifetime_xp"],
             )
 
-            if gained_levels:
+            if (
+                gained_levels
+                and settings.get("rankup_announcements_enabled", True)
+            ):
                 await self.announce_level_up(message, new)
 
         except Exception:
