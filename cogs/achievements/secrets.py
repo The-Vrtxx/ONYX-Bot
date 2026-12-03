@@ -1,11 +1,12 @@
 
-"""ONYX secret achievement tracker.
+"""ONYX hidden achievement tracking engine.
 
-Secret achievements are tracked in the background.
-Members discover and view them on the ONYX website.
-No secret achievement commands are exposed in Discord.
+Secret achievements are tracked silently in the background.
+Members discover their secrets and hints on the ONYX website.
+No member-facing secret commands are exposed in Discord.
 """
 
+import logging
 import random
 import time
 
@@ -13,14 +14,60 @@ from discord.ext import commands
 
 from cogs.achievements.secret_definitions import SECRET_ACHIEVEMENTS
 
+log = logging.getLogger(__name__)
 
 ACHIEVEMENTS_URL = "https://onyxdiscord.com/achievements/"
 
+# Secret definitions use these real metrics from the achievement engine.
+METRIC_TRIGGERS = {
+    "arcade_games": "arcade_games",
+    "arcade_unique_games": "arcade_unique_games",
+    "arcade_biggest_return": "arcade_biggest_return",
+    "arcade_wagered": "arcade_wagered",
+    "arcade_comeback_wins": "arcade_comeback_wins",
+    "arcade_best_win_streak": "arcade_best_win_streak",
+    "arcade_best_payout_multiplier_x100": "arcade_best_payout_multiplier_x100",
+    "arcade_unique_won_games": "arcade_unique_won_games",
+    "level": "level",
+    "prestige": "prestige",
+    "messages": "messages",
+    "commands": "commands",
+    "active_guilds": "active_guilds",
+    "active_days": "active_days",
+}
+
+
+async def ensure_secret_tables(db):
+    """Create persistent tracking tables without deleting existing data."""
+
+    statements = [
+        """
+        CREATE TABLE IF NOT EXISTS onyx_achievement_secret_categories (
+            user_id BIGINT NOT NULL,
+            category TEXT NOT NULL,
+            PRIMARY KEY (user_id, category)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS onyx_achievement_secret_hints (
+            user_id BIGINT NOT NULL,
+            secret_id TEXT NOT NULL,
+            hint_level INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, secret_id)
+        )
+        """,
+    ]
+
+    for statement in statements:
+        await db.execute(statement)
+
 
 async def unlock_secret(bot, user, secret_id, guild=None, source="discovery"):
-    """Unlock a secret achievement without announcing its details in Discord."""
+    """Unlock a secret once, award its title, and privately notify the member."""
+
     definition = SECRET_ACHIEVEMENTS.get(secret_id)
-    if not definition:
+    if not definition or user is None:
         return False
 
     inserted = await bot.db.fetchone(
@@ -31,41 +78,131 @@ async def unlock_secret(bot, user, secret_id, guild=None, source="discovery"):
         ON CONFLICT(user_id, secret_id) DO NOTHING
         RETURNING secret_id
         """,
-        (user.id, secret_id, source),
+        (int(user.id), secret_id, source),
     )
 
     if not inserted:
         return False
 
-    # Preserve the existing title reward.
-    await bot.db.execute(
-        """
-        INSERT INTO onyx_achievement_titles
-            (user_id, title, source_achievement)
-        VALUES (?, ?, ?)
-        ON CONFLICT(user_id, title) DO NOTHING
-        """,
-        (user.id, definition["title"], "secret:" + secret_id),
-    )
+    title = definition.get("title")
 
-    # Private website notification only. Never reveal the secret here.
+    if title:
+        await bot.db.execute(
+            """
+            INSERT INTO onyx_achievement_titles
+                (user_id, title, source_achievement)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id, title) DO NOTHING
+            """,
+            (int(user.id), title, "secret:" + secret_id),
+        )
+
     try:
         await user.send(
             "🏆 **You unlocked an ONYX achievement!**\n"
             "A secret achievement has been added to your collection.\n\n"
-            f"View it on the ONYX website:\n{ACHIEVEMENTS_URL}"
+            f"View your achievements on the ONYX website:\n{ACHIEVEMENTS_URL}"
         )
     except Exception:
-        # Keep the unlock and title even when DMs are disabled.
-        pass
+        log.debug("Could not DM secret unlock to user %s.", user.id)
 
+    log.info("Secret achievement %s unlocked for user %s.", secret_id, user.id)
     return True
 
 
-async def secret_event(bot, user, event, guild=None, command=None):
-    """Evaluate background activity for secret achievement unlocks."""
-    uid = user.id
+async def evaluate_secret_metrics(bot, user, guild=None, source="activity"):
+    """Check every metric-based secret against the current global metrics."""
+
+    from cogs.achievements.engine import get_metric
+
+    unlocked = []
+
+    for secret_id, definition in SECRET_ACHIEVEMENTS.items():
+        trigger = definition.get("trigger")
+        metric = METRIC_TRIGGERS.get(trigger)
+
+        if not metric:
+            continue
+
+        target = int(definition.get("threshold", 0))
+        if target <= 0:
+            continue
+
+        current = await get_metric(bot.db, user.id, metric)
+
+        if current >= target:
+            if await unlock_secret(
+                bot,
+                user,
+                secret_id,
+                guild=guild,
+                source=source,
+            ):
+                unlocked.append(secret_id)
+
+    return unlocked
+
+
+async def record_command_category(bot, user, category, guild=None):
+    """Track distinct cogs used for The Collector."""
+
+    if not category:
+        return []
+
+    category = str(category).strip().casefold()
+    if not category:
+        return []
+
+    await bot.db.execute(
+        """
+        INSERT INTO onyx_achievement_secret_categories
+            (user_id, category)
+        VALUES (?, ?)
+        ON CONFLICT(user_id, category) DO NOTHING
+        """,
+        (int(user.id), category),
+    )
+
+    row = await bot.db.fetchone(
+        """
+        SELECT COUNT(*) AS total
+        FROM onyx_achievement_secret_categories
+        WHERE user_id=?
+        """,
+        (int(user.id),),
+    )
+
+    if int(row["total"] or 0) >= int(
+        SECRET_ACHIEVEMENTS["the_collector"]["threshold"]
+    ):
+        if await unlock_secret(
+            bot,
+            user,
+            "the_collector",
+            guild=guild,
+            source="command_categories",
+        ):
+            return ["the_collector"]
+
+    return []
+
+
+async def secret_event(
+    bot,
+    user,
+    event,
+    guild=None,
+    command=None,
+    category=None,
+):
+    """Evaluate command/message discoveries and activity milestones."""
+
+    if user is None or getattr(user, "bot", False):
+        return []
+
+    uid = int(user.id)
     now = int(time.time())
+    unlocked = []
 
     row = await bot.db.fetchone(
         """
@@ -79,29 +216,46 @@ async def secret_event(bot, user, event, guild=None, command=None):
     previous = dict(row) if row else {}
     last_activity = int(previous.get("last_activity_at") or 0)
 
+    # Detect a return before updating the last-activity timestamp.
+    if last_activity and now - last_activity >= 30 * 86400:
+        if await unlock_secret(
+            bot,
+            user,
+            "the_long_game",
+            guild=guild,
+            source="return_after_absence",
+        ):
+            unlocked.append("the_long_game")
+
     await bot.db.execute(
         """
         INSERT INTO onyx_achievement_secret_state
             (user_id, last_activity_at, last_command, repeat_count)
-        VALUES (?, ?, ?, 0)
+        VALUES (?, ?, NULL, 0)
         ON CONFLICT(user_id) DO UPDATE SET
             last_activity_at=excluded.last_activity_at
         """,
-        (uid, now, command),
+        (uid, now),
     )
 
-    if last_activity and now - last_activity >= 30 * 86400:
-        await unlock_secret(bot, user, "the_long_game", guild)
+    if event == "message":
+        if (
+            guild
+            and guild.member_count is not None
+            and guild.member_count <= 10
+        ):
+            if await unlock_secret(
+                bot,
+                user,
+                "ghost",
+                guild=guild,
+                source="quiet_message",
+            ):
+                unlocked.append("ghost")
 
-    if (
-        event == "message"
-        and guild
-        and guild.member_count
-        and guild.member_count <= 10
-    ):
-        await unlock_secret(bot, user, "ghost", guild)
+    elif event == "command" and command:
+        command = str(command).strip().casefold()
 
-    if event == "command" and command:
         repeat_count = (
             int(previous.get("repeat_count") or 0) + 1
             if previous.get("last_command") == command
@@ -117,26 +271,72 @@ async def secret_event(bot, user, event, guild=None, command=None):
             (command, repeat_count, uid),
         )
 
-        if repeat_count >= 5:
-            await unlock_secret(bot, user, "deja_vu", guild)
+        if repeat_count >= int(
+            SECRET_ACHIEVEMENTS["deja_vu"]["threshold"]
+        ):
+            if await unlock_secret(
+                bot,
+                user,
+                "deja_vu",
+                guild=guild,
+                source="repeat_command",
+            ):
+                unlocked.append("deja_vu")
 
-        hour = time.gmtime(now).tm_hour
+        # UTC midnight window: 00:00 inclusive through 04:00 exclusive.
+        if time.gmtime(now).tm_hour < 4:
+            if await unlock_secret(
+                bot,
+                user,
+                "midnight_club",
+                guild=guild,
+                source="midnight",
+            ):
+                unlocked.append("midnight_club")
 
-        if hour < 4:
-            await unlock_secret(bot, user, "midnight_club", guild)
+        if category:
+            unlocked.extend(
+                await record_command_category(
+                    bot,
+                    user,
+                    category,
+                    guild=guild,
+                )
+            )
 
-        # Retained for compatibility with the existing secret trigger.
-        if command == "secrets":
-            await unlock_secret(bot, user, "behind_the_curtain", guild)
+        # Random discoveries are checked once per completed command.
+        random_secrets = (
+            ("lucky_break", "random_break"),
+            ("the_chosen_one", "random_rare"),
+            ("one_in_a_million", "ultra_rare"),
+        )
 
-        if random.random() < 0.002:
-            await unlock_secret(bot, user, "lucky_break", guild)
+        for secret_id, trigger in random_secrets:
+            chance = float(
+                SECRET_ACHIEVEMENTS[secret_id].get("chance", 0)
+            )
 
-        if random.random() < 0.0005:
-            await unlock_secret(bot, user, "the_chosen_one", guild)
+            if chance > 0 and random.random() < chance:
+                if await unlock_secret(
+                    bot,
+                    user,
+                    secret_id,
+                    guild=guild,
+                    source=trigger,
+                ):
+                    unlocked.append(secret_id)
 
-        if random.random() < 0.00001:
-            await unlock_secret(bot, user, "one_in_a_million", guild)
+    # Evaluate general milestones after either kind of activity.
+    unlocked.extend(
+        await evaluate_secret_metrics(
+            bot,
+            user,
+            guild=guild,
+            source=event,
+        )
+    )
+
+    return list(dict.fromkeys(unlocked))
 
 
 class Secrets(commands.Cog):
@@ -145,9 +345,13 @@ class Secrets(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
+    async def cog_load(self):
+        await ensure_secret_tables(self.bot.db)
+
 
 async def setup(bot):
     from cogs.achievements.engine import ensure_tables
 
     await ensure_tables(bot.db)
+    await ensure_secret_tables(bot.db)
     await bot.add_cog(Secrets(bot))
