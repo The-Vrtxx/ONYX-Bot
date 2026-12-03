@@ -18,7 +18,6 @@ log = logging.getLogger(__name__)
 
 ACHIEVEMENTS_URL = "https://onyxdiscord.com/achievements/"
 
-# Secret definitions use these real metrics from the achievement engine.
 METRIC_TRIGGERS = {
     "arcade_games": "arcade_games",
     "arcade_unique_games": "arcade_unique_games",
@@ -115,6 +114,9 @@ async def evaluate_secret_metrics(bot, user, guild=None, source="activity"):
 
     from cogs.achievements.engine import get_metric
 
+    if user is None:
+        return []
+
     unlocked = []
 
     for secret_id, definition in SECRET_ACHIEVEMENTS.items():
@@ -141,6 +143,46 @@ async def evaluate_secret_metrics(bot, user, guild=None, source="activity"):
                 unlocked.append(secret_id)
 
     return unlocked
+
+
+async def sync_level_progress(bot, user, guild=None, source="level_progress"):
+    """
+    Synchronize the real global level and Prestige values into achievement
+    metrics, then evaluate the corresponding hidden achievements.
+
+    The source of truth is onyx_global_levels, not a Discord profile card
+    or a cached metric.
+    """
+
+    if user is None:
+        return []
+
+    row = await bot.db.fetchone(
+        """
+        SELECT level, prestige
+        FROM onyx_global_levels
+        WHERE user_id=?
+        """,
+        (int(user.id),),
+    )
+
+    if row is None:
+        return []
+
+    from cogs.achievements.engine import set_metric
+
+    level = int(row["level"] or 0)
+    prestige = int(row["prestige"] or 0)
+
+    await set_metric(bot.db, user.id, "level", level)
+    await set_metric(bot.db, user.id, "prestige", prestige)
+
+    return await evaluate_secret_metrics(
+        bot,
+        user,
+        guild=guild,
+        source=source,
+    )
 
 
 async def record_command_category(bot, user, category, guild=None):
@@ -326,7 +368,18 @@ async def secret_event(
                 ):
                     unlocked.append(secret_id)
 
-    # Evaluate general milestones after either kind of activity.
+    # Keep hidden level and Prestige milestones synchronized with the
+    # actual global leveling table whenever the member is active.
+    unlocked.extend(
+        await sync_level_progress(
+            bot,
+            user,
+            guild=guild,
+            source="level_progress_sync",
+        )
+    )
+
+    # Evaluate all other metric-based secrets after activity updates.
     unlocked.extend(
         await evaluate_secret_metrics(
             bot,
