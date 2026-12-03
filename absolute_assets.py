@@ -23,7 +23,7 @@ ABSOLUTE_ASSETS = (
         "display_name": "The Absolute Badge",
         "description": "Exclusive badge for completing all 100 ONYX achievements.",
     },
-}
+)
 
 
 async def ensure_absolute_assets(pool):
@@ -51,7 +51,7 @@ async def ensure_absolute_assets(pool):
                 $1, $2, $3, $4, $5,
                 0, 'Mythic', NULL,
                 1, 0, 0, 1,
-                '{"achievement_id":"absolute_101","purchasable":false}'::jsonb
+                '{"achievement_id":"absolute_101","purchasable":false}'
             )
             ON CONFLICT (category, item_id) DO NOTHING
             """,
