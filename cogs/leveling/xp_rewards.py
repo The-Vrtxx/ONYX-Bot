@@ -96,6 +96,60 @@ class XPRewards(commands.Cog):
             else int(amount)
         )
 
+    @staticmethod
+    def build_award_result(
+        levels,
+        old_row,
+        new_row,
+        amount,
+        gained_levels,
+    ):
+        """Build display-ready details from the committed progression."""
+
+        master_mode = bool(new_row["master_mode"])
+        level = int(new_row["level"])
+        master_level = int(new_row["master_level"])
+        prestige = int(new_row["prestige"])
+        current_xp = int(new_row["xp"])
+
+        if master_mode:
+            progress_level = master_level
+            at_cap = master_level >= levels.MAX_MASTER_LEVEL
+        else:
+            progress_level = level
+            at_cap = level >= levels.MAX_LEVEL
+
+        required_xp = (
+            0 if at_cap else int(levels.xp_needed(progress_level))
+        )
+
+        if master_mode:
+            rank_text = f"Prestige Master • Level {master_level:,}"
+        elif prestige:
+            rank_text = f"Prestige {prestige} • Level {level}"
+        else:
+            rank_text = f"Level {level}"
+
+        old_level = int(old_row["level"])
+        old_master_level = int(old_row["master_level"])
+
+        return {
+            "awarded": True,
+            "amount": int(amount),
+            "level": level,
+            "master_level": master_level,
+            "prestige": prestige,
+            "master_mode": master_mode,
+            "current_xp": current_xp,
+            "required_xp": required_xp,
+            "lifetime_xp": int(new_row["lifetime_xp"]),
+            "gained_levels": int(gained_levels),
+            "rank_text": rank_text,
+            "at_cap": at_cap,
+            "old_level": old_level,
+            "old_master_level": old_master_level,
+        }
+
     async def award_activity(
         self,
         user_id,
@@ -104,7 +158,12 @@ class XPRewards(commands.Cog):
         event_key=None,
         daily_cap=None,
     ):
-        """Atomically award activity XP and reserve its daily cap."""
+        """Atomically award activity XP and return committed award details.
+
+        Returns False when disabled, capped, or already awarded.
+        Successful awards return a dictionary containing the actual amount
+        and the player's updated global progression.
+        """
 
         user_id = int(user_id)
         levels = await self.get_levels()
@@ -167,6 +226,10 @@ class XPRewards(commands.Cog):
             if amount <= 0:
                 return False
 
+        old_row = None
+        new_row = None
+        gained_levels = 0
+
         # Consistent lock order: XP lock first, then database transaction.
         async with levels._xp_lock:
             try:
@@ -221,13 +284,11 @@ class XPRewards(commands.Cog):
                         )
 
                         if not reserved:
-                            # Raising exits the transaction through rollback.
-                            # This also removes the event receipt above.
                             raise DailyCapReached()
 
                     # The event receipt, cap reservation, and XP update
                     # all belong to this same transaction.
-                    _, _, gained_levels = (
+                    old_row, new_row, gained_levels = (
                         await levels.add_xp_in_transaction(
                             tx,
                             user_id,
@@ -242,6 +303,15 @@ class XPRewards(commands.Cog):
             # The transaction has committed successfully here.
             if gained_levels:
                 await levels.sync_achievement_progress(user_id)
+
+        if reward_key == "arcade":
+            return self.build_award_result(
+                levels,
+                old_row,
+                new_row,
+                amount,
+                gained_levels,
+            )
 
         return True
 
