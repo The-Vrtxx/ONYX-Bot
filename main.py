@@ -371,6 +371,7 @@ async def get_global_maintenance_settings():
         return False, None
 
 
+
 @bot.event
 async def on_message(message):
     if message.author.bot:
@@ -413,7 +414,38 @@ async def on_message(message):
 
     await normalize_command_alias(bot, message)
     await normalize_spaced_command(bot, message)
+
+    if is_command:
+        try:
+            ctx = await bot.get_context(message)
+
+            if ctx.command is not None:
+                log.info(
+                    "COMMAND ATTEMPT | command=%s | author=%s | "
+                    "guild=%s | channel=%s",
+                    ctx.command.qualified_name,
+                    message.author.id,
+                    message.guild.id if message.guild else "DM",
+                    message.channel.id
+                )
+            else:
+                log.warning(
+                    "COMMAND NOT RESOLVED | content=%r | author=%s | "
+                    "guild=%s | channel=%s",
+                    message.content,
+                    message.author.id,
+                    message.guild.id if message.guild else "DM",
+                    message.channel.id
+                )
+
+        except Exception:
+            log.exception(
+                "Could not inspect command attempt from user %s.",
+                message.author.id
+            )
+
     await bot.process_commands(message)
+
 
 
 @bot.event
