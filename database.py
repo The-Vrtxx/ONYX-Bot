@@ -5,7 +5,9 @@ PostgreSQL uses a connection pool for reliable hosted deployments.
 SQLite remains available for local development.
 """
 
+import asyncio
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import aiosqlite
@@ -144,6 +146,37 @@ class ExecuteResult:
         self.lastrowid = lastrowid
 
 
+class DatabaseTransaction:
+    """Database operations bound to one active transaction."""
+
+    def __init__(self, connection, backend):
+        self.connection = connection
+        self.backend = backend
+
+    async def execute(self, query, params=()):
+        if self.backend == "postgres":
+            query = Database._postgres_query(query)
+            return await self.connection.execute(query, *params)
+
+        return await self.connection.execute(query, params)
+
+    async def fetchone(self, query, params=()):
+        if self.backend == "postgres":
+            query = Database._postgres_query(query)
+            return await self.connection.fetchrow(query, *params)
+
+        cursor = await self.connection.execute(query, params)
+        return await cursor.fetchone()
+
+    async def fetchall(self, query, params=()):
+        if self.backend == "postgres":
+            query = Database._postgres_query(query)
+            return await self.connection.fetch(query, *params)
+
+        cursor = await self.connection.execute(query, params)
+        return await cursor.fetchall()
+
+
 class Database:
     def __init__(self, path: str = "data/bot.sqlite3", database_url: str | None = None):
         self.path = path
@@ -151,6 +184,7 @@ class Database:
         self.conn = None
         self.pool = None
         self.backend = "postgres" if self.database_url else "sqlite"
+        self._sqlite_transaction_lock = asyncio.Lock()
 
     async def connect(self):
         if self.backend == "postgres":
@@ -230,6 +264,26 @@ class Database:
 
         return "".join(out)
 
+    @asynccontextmanager
+    async def transaction(self):
+        """Run multiple database operations atomically."""
+
+        if self.backend == "postgres":
+            async with self.pool.acquire() as connection:
+                async with connection.transaction():
+                    yield DatabaseTransaction(connection, self.backend)
+            return
+
+        async with self._sqlite_transaction_lock:
+            await self.conn.execute("BEGIN IMMEDIATE")
+
+            try:
+                yield DatabaseTransaction(self.conn, self.backend)
+                await self.conn.commit()
+            except BaseException:
+                await self.conn.rollback()
+                raise
+
     async def execute(self, query, params=()):
         if self.backend == "postgres":
             q = self._postgres_query(query)
@@ -249,9 +303,10 @@ class Database:
 
             return ExecuteResult()
 
-        cursor = await self.conn.execute(query, params)
-        await self.conn.commit()
-        return cursor
+        async with self._sqlite_transaction_lock:
+            cursor = await self.conn.execute(query, params)
+            await self.conn.commit()
+            return cursor
 
     async def fetchone(self, query, params=()):
         if self.backend == "postgres":
@@ -260,8 +315,9 @@ class Database:
                     self._postgres_query(query), *params
                 )
 
-        cursor = await self.conn.execute(query, params)
-        return await cursor.fetchone()
+        async with self._sqlite_transaction_lock:
+            cursor = await self.conn.execute(query, params)
+            return await cursor.fetchone()
 
     async def fetchall(self, query, params=()):
         if self.backend == "postgres":
@@ -270,8 +326,9 @@ class Database:
                     self._postgres_query(query), *params
                 )
 
-        cursor = await self.conn.execute(query, params)
-        return await cursor.fetchall()
+        async with self._sqlite_transaction_lock:
+            cursor = await self.conn.execute(query, params)
+            return await cursor.fetchall()
 
     async def close(self):
         if self.backend == "postgres" and self.pool:
