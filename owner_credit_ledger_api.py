@@ -149,7 +149,7 @@ def register_credit_ledger_routes(app, require_user, bot_owner_id):
             returns = await conn.fetchrow("""
                 SELECT
                     COUNT(*) AS transaction_count,
-                    COALESCE(SUM(amount), 0) AS total_returned
+                    COALESCE(SUM(amount), 0) AS total_earned
                 FROM onyx_credit_transactions
                 WHERE transaction_type = 'earn'
                   AND source = ANY($1::text[])
