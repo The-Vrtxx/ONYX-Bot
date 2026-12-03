@@ -755,48 +755,119 @@ class Levels(commands.Cog):
         except discord.HTTPException:
             pass
 
+    
     @commands.Cog.listener()
     async def on_message(self, message):
-        if not await self.feature_enabled("leveling"):
-            return
+        # Temporary XP diagnostics. Message content is never logged.
+        user_id = getattr(message.author, "id", "unknown")
+        guild_id = message.guild.id if message.guild else "DM"
 
-        if (
-            not message.guild
-            or message.author.bot
-            or message.webhook_id
-            or len(message.content.strip()) < 3
-        ):
-            return
+        log.info(
+            "XP MESSAGE RECEIVED | user=%s | guild=%s",
+            user_id,
+            guild_id,
+        )
 
         try:
-            if (await self.bot.get_context(message)).valid:
+            enabled = await self.feature_enabled("leveling")
+
+            if not enabled:
+                log.info(
+                    "XP MESSAGE SKIPPED | reason=global_leveling_disabled | user=%s",
+                    user_id,
+                )
                 return
-        except Exception:
-            pass
 
-        settings = await self.get_leveling_settings()
+            if not message.guild:
+                log.info("XP MESSAGE SKIPPED | reason=dm | user=%s", user_id)
+                return
 
-        user_id = message.author.id
-        now = time.monotonic()
+            if message.author.bot:
+                log.info("XP MESSAGE SKIPPED | reason=bot | user=%s", user_id)
+                return
 
-        if now - self.cooldowns.get(user_id, 0) < settings["cooldown_seconds"]:
-            return
+            if message.webhook_id:
+                log.info("XP MESSAGE SKIPPED | reason=webhook | user=%s", user_id)
+                return
 
-        self.cooldowns[user_id] = now
+            if len(message.content.strip()) < 3:
+                log.info("XP MESSAGE SKIPPED | reason=short_message | user=%s", user_id)
+                return
 
-        gained = random.randint(settings["min_xp"], settings["max_xp"])
+            try:
+                if (await self.bot.get_context(message)).valid:
+                    log.info("XP MESSAGE SKIPPED | reason=command | user=%s", user_id)
+                    return
+            except Exception:
+                log.exception(
+                    "XP MESSAGE CONTEXT CHECK FAILED | user=%s",
+                    user_id,
+                )
 
-        if settings["double_xp_enabled"]:
-            gained *= 2
+            settings = await self.get_leveling_settings()
 
-        try:
+            log.info(
+                "XP SETTINGS LOADED | user=%s | min=%s | max=%s | cooldown=%s | double=%s",
+                user_id,
+                settings["min_xp"],
+                settings["max_xp"],
+                settings["cooldown_seconds"],
+                settings["double_xp_enabled"],
+            )
+
+            now = time.monotonic()
+            remaining = settings["cooldown_seconds"] - (
+                now - self.cooldowns.get(user_id, 0)
+            )
+
+            if remaining > 0:
+                log.info(
+                    "XP MESSAGE SKIPPED | reason=cooldown | user=%s | remaining=%.1f",
+                    user_id,
+                    remaining,
+                )
+                return
+
+            self.cooldowns[user_id] = now
+
+            gained = random.randint(
+                settings["min_xp"],
+                settings["max_xp"],
+            )
+
+            if settings["double_xp_enabled"]:
+                gained *= 2
+
+            log.info(
+                "XP AWARD START | user=%s | amount=%s",
+                user_id,
+                gained,
+            )
+
             _, new, gained_levels = await self.add_xp(user_id, gained)
+
+            log.info(
+                "XP AWARD COMMITTED | user=%s | amount=%s | xp=%s | level=%s | lifetime_xp=%s",
+                user_id,
+                gained,
+                new["xp"],
+                new["level"],
+                new["lifetime_xp"],
+            )
+
+            if gained_levels:
+                await self.announce_level_up(message, new)
+
         except Exception:
             self.cooldowns.pop(user_id, None)
+
+            log.exception(
+                "XP MESSAGE HANDLER FAILED | user=%s | guild=%s",
+                user_id,
+                guild_id,
+            )
             raise
 
-        if gained_levels:
-            await self.announce_level_up(message, new)
 
     @commands.command(
         name="rank",
