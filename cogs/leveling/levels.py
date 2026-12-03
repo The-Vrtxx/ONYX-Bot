@@ -474,6 +474,10 @@ class Levels(commands.Cog):
 
             except Exception:
                 self._settings_loaded_at = 0
+                log.exception(
+                    "Could not load global leveling settings from the database."
+                )
+                raise
 
         return self._leveling_settings
 
@@ -703,6 +707,7 @@ class Levels(commands.Cog):
 
         return old, new, gained_levels
 
+    
     async def add_xp(
         self,
         user_id: int,
@@ -722,12 +727,12 @@ class Levels(commands.Cog):
                     )
                 )
 
-            # Sync only after commit. A sync failure must never cause an
-            # already-committed XP award to be repeated.
-            if gained_levels:
-                await self.sync_achievement_progress(int(user_id))
+        # The XP transaction is committed and the lock is released.
+        # Achievement synchronization must not block other XP awards.
+        if gained_levels:
+            await self.sync_achievement_progress(int(user_id))
 
-            return old, new, gained_levels
+        return old, new, gained_levels
 
     async def announce_level_up(self, message, new_row):
         if not message.guild or not message.channel:
