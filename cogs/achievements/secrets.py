@@ -96,6 +96,25 @@ async def unlock_secret(bot, user, secret_id, guild=None, source="discovery"):
             (int(user.id), title, "secret:" + secret_id),
         )
 
+    # Check Achievement #101 immediately after a new secret unlock.
+    # This covers the case where this secret is the user's 100th achievement.
+    try:
+        from cogs.achievements.absolute import evaluate_absolute
+
+        await evaluate_absolute(
+            bot,
+            user.id,
+            member=user,
+            source="secret_unlock",
+        )
+    except Exception:
+        log.exception(
+            "Could not evaluate Achievement #101 after secret %s "
+            "unlocked for user %s",
+            secret_id,
+            user.id,
+        )
+
     try:
         await user.send(
             "🏆 **You unlocked an ONYX achievement!**\n"
