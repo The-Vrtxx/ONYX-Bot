@@ -793,6 +793,8 @@ class Economy(commands.Cog):
             embed=view.current_embed(),
             view=view,
         ) 
+
+    
     @commands.command(
         name="slots",
         help="Play the ONYX slot machine. Usage: ,slots <amount|half|all>",
