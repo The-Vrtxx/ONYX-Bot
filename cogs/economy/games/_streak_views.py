@@ -187,7 +187,7 @@ class StreakDecisionView(discord.ui.View):
                 child.disabled = True
 
             description = (
-                f"🎉 You secured **{money(result['amount'])} Credits!**\n\n"
+                f"🎉 You secured **{money(result['amount'])}!**\n\n"
                 f"**Streak Wins:** {result['streak_wins']}\n"
                 f"**New Balance:** {money(result['credits'])}\n\n"
                 f"✨ **GLOBAL XP EARNED:** +{xp_earned:,} XP\n\n"
