@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 GAME_NAMES = (
     "blackjack", "baccarat", "slots", "dice",
     "betflip", "mines", "roulette", "crash",
+    "higher_lower",
 )
 
 DEFAULT_GAME_CONFIG = {
@@ -41,6 +42,7 @@ DEFAULT_CONFIG = {
         "mines": True,
         "roulette": True,
         "crash": False,
+        "higher_lower": False,
     },
     "minimum_wager": 1,
     "maximum_wager": 1_000_000,
@@ -141,8 +143,9 @@ def normalize_config(raw):
 
     result["schema_version"] = 2
 
-    # Crash must never be eligible for streak mechanics.
+    # These games must never be eligible for streak mechanics.
     result["streak_games"]["crash"] = False
+    result["streak_games"]["higher_lower"] = False
 
     return result
 
@@ -226,7 +229,7 @@ async def streak_game_is_enabled(bot, game):
     name = str(game).casefold()
 
     return bool(
-        name != "crash"
+        name not in ("crash", "higher_lower")
         and config["enabled"]
         and config["streaks_enabled"]
         and config["game_settings"].get(name, {}).get(
