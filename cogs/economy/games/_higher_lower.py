@@ -302,6 +302,8 @@ class HigherLowerView(PlayerView):
                     "Your original wager is being returned."
                 )
 
+                self.settling = False
+
                 return await self.settle_result(
                     interaction,
                     "push",
@@ -322,6 +324,8 @@ class HigherLowerView(PlayerView):
                     f"Next card: {self.card_text(next_card)}\n"
                     f"You lost your wager of {money(self.bet)}."
                 )
+
+                self.settling = False
 
                 return await self.settle_result(
                     interaction,
