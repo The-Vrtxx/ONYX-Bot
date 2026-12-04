@@ -1,4 +1,9 @@
-"""Special achievement #101: ONYX: THE ABSOLUTE."""
+
+"""ONYX Achievement #101: The Absolute.
+
+Unlocks only after all 75 current regular achievements and all 25
+current secret achievements have been earned.
+"""
 
 import logging
 
@@ -9,158 +14,156 @@ log = logging.getLogger(__name__)
 
 ABSOLUTE_ID = "absolute_101"
 ABSOLUTE_TITLE = "The Eternal Sovereign"
+ACHIEVEMENTS_URL = "https://onyxdiscord.com/achievements/"
 
 ABSOLUTE_ASSETS = (
-    {
-        "asset_id": "achievement_absolute_emblem",
-        "category": "emblem",
-        "item_id": "absolute_emblem",
-        "display_name": "The Absolute Emblem",
-        "description": "Exclusive emblem awarded for completing all 100 ONYX achievements.",
-    },
-    {
-        "asset_id": "achievement_absolute_aura",
-        "category": "effect",
-        "item_id": "absolute_aura",
-        "display_name": "The Absolute Aura",
-        "description": "Exclusive effect awarded for completing all 100 ONYX achievements.",
-    },
-    {
-        "asset_id": "achievement_absolute_badge",
-        "category": "badge",
-        "item_id": "absolute_badge",
-        "display_name": "The Absolute Badge",
-        "description": "Exclusive badge awarded for completing all 100 ONYX achievements.",
-    },
+    ("emblem", "absolute_emblem"),
+    ("effect", "absolute_aura"),
+    ("badge", "absolute_badge"),
 )
 
 
-async def evaluate_absolute(bot, user, source="achievement_completion"):
-    """Award #101 once all 75 visible and 25 secret achievements are unlocked.
+async def evaluate_absolute(
+    bot,
+    user_id,
+    member=None,
+    source="automatic",
+):
+    """Check eligibility and safely grant every #101 reward."""
 
-    Every reward insert is idempotent. If a reward write fails, a later
-    evaluation can safely repair it without duplicating ownership.
-    """
-
-    if user is None or getattr(user, "bot", False):
-        return False
-
+    user_id = int(user_id)
     db = bot.db
-    user_id = int(user.id)
 
-    regular_row = await db.fetchone(
+    # Read the user's existing regular achievement unlocks.
+    regular_rows = await db.fetchall(
         """
-        SELECT COUNT(*) AS total
+        SELECT achievement_id
         FROM onyx_achievement_unlocks
-        WHERE user_id=? AND achievement_id<>?
-        """,
-        (user_id, ABSOLUTE_ID),
-    )
-
-    secret_row = await db.fetchone(
-        """
-        SELECT COUNT(*) AS total
-        FROM onyx_achievement_secret_unlocks
-        WHERE user_id=?
+        WHERE user_id = ?
         """,
         (user_id,),
     )
 
-    regular_total = int(regular_row["total"] or 0)
-    secret_total = int(secret_row["total"] or 0)
+    regular_unlocked = {
+        row["achievement_id"]
+        for row in regular_rows
+    }
 
-    if (
-        regular_total < len(ACHIEVEMENTS)
-        or secret_total < len(SECRET_ACHIEVEMENTS)
-    ):
+    # Count only IDs that exist in the current catalog.
+    regular_count = len(
+        regular_unlocked.intersection(ACHIEVEMENTS.keys())
+    )
+
+    # Read the user's existing secret achievement unlocks.
+    secret_rows = await db.fetchall(
+        """
+        SELECT secret_id
+        FROM onyx_achievement_secret_unlocks
+        WHERE user_id = ?
+        """,
+        (user_id,),
+    )
+
+    secret_unlocked = {
+        row["secret_id"]
+        for row in secret_rows
+    }
+
+    # Ignore obsolete or removed secret achievement IDs.
+    secret_count = len(
+        secret_unlocked.intersection(SECRET_ACHIEVEMENTS.keys())
+    )
+
+    # All 100 current achievements are required.
+    if regular_count < len(ACHIEVEMENTS):
         return False
 
-    # Record #101. Its own row is excluded from the 75-achievement count.
-    inserted = await db.fetchone(
-        """
-        INSERT INTO onyx_achievement_unlocks
-            (user_id, achievement_id, reward_paid, source)
-        VALUES (?, ?, 0, ?)
-        ON CONFLICT(user_id, achievement_id) DO NOTHING
-        RETURNING achievement_id
-        """,
-        (user_id, ABSOLUTE_ID, source),
-    )
+    if secret_count < len(SECRET_ACHIEVEMENTS):
+        return False
 
-    # Restore the title even if a previous attempt only partially completed.
-    await db.execute(
-        """
-        INSERT INTO onyx_achievement_titles
-            (user_id, title, source_achievement)
-        VALUES (?, ?, ?)
-        ON CONFLICT(user_id, title) DO NOTHING
-        """,
-        (user_id, ABSOLUTE_TITLE, ABSOLUTE_ID),
-    )
+    newly_unlocked = False
 
-    # Register each asset as active but permanently unavailable for purchase.
-    # Existing catalog records are left untouched so uploaded artwork survives.
-    for asset in ABSOLUTE_ASSETS:
-        await db.execute(
+    # Keep the unlock record and all rewards in one transaction.
+    async with db.transaction() as tx:
+
+        inserted = await tx.fetchone(
             """
-            INSERT INTO onyx_asset_catalog (
-                asset_id,
-                category,
-                item_id,
-                display_name,
-                description,
-                price_tokens,
-                rarity,
-                image_url,
-                is_active,
-                is_shop_item,
-                sort_order,
-                version,
-                metadata_json
-            )
-            VALUES (?, ?, ?, ?, ?, 0, 'Mythic', NULL, 1, 0, 0, 1, ?)
-            ON CONFLICT(category, item_id) DO NOTHING
-            """,
-            (
-                asset["asset_id"],
-                asset["category"],
-                asset["item_id"],
-                asset["display_name"],
-                asset["description"],
-                '{"achievement_id":"absolute_101","purchasable":false}',
-            ),
-        )
-
-        await db.execute(
-            """
-            INSERT INTO onyx_prestige_owned
-                (user_id, category, item_id)
-            VALUES (?, ?, ?)
-            ON CONFLICT(user_id, category, item_id) DO NOTHING
-            """,
-            (user_id, asset["category"], asset["item_id"]),
-        )
-
-    if inserted:
-        try:
-            await user.send(
-                "👑 **ONYX: THE ABSOLUTE — Achievement #101 Unlocked!**\n\n"
-                "You have completed all 75 regular achievements and all "
-                "25 secret achievements.\n\n"
-                f"Your permanent title **{ABSOLUTE_TITLE}**, exclusive "
-                "emblem, effect, and badge have been added to your account.\n\n"
-                "View your collection:\n"
-                "https://onyxdiscord.com/achievements/"
-            )
-        except Exception:
-            log.debug(
-                "Could not DM achievement #101 unlock to user %s.",
+            INSERT INTO onyx_achievement_unlocks (
                 user_id,
+                achievement_id,
+                reward_paid,
+                source
             )
+            VALUES (?, ?, 0, ?)
+            ON CONFLICT(user_id, achievement_id) DO NOTHING
+            RETURNING achievement_id
+            """,
+            (user_id, ABSOLUTE_ID, source),
+        )
+
+        newly_unlocked = inserted is not None
+
+        # Permanent title. Safe to run repeatedly.
+        await tx.execute(
+            """
+            INSERT INTO onyx_achievement_titles (
+                user_id,
+                title,
+                source_achievement
+            )
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id, title) DO NOTHING
+            """,
+            (user_id, ABSOLUTE_TITLE, ABSOLUTE_ID),
+        )
+
+        # Grant all three exclusive cosmetic rewards.
+        # Repeated evaluations cannot duplicate ownership.
+        for category, item_id in ABSOLUTE_ASSETS:
+            await tx.execute(
+                """
+                INSERT INTO onyx_prestige_owned (
+                    user_id,
+                    category,
+                    item_id
+                )
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id, category, item_id) DO NOTHING
+                """,
+                (user_id, category, item_id),
+            )
+
+    # Notify only on the first successful #101 unlock.
+    if newly_unlocked:
+        if member is None:
+            try:
+                member = bot.get_user(user_id)
+
+                if member is None:
+                    member = await bot.fetch_user(user_id)
+
+            except Exception:
+                member = None
+
+        if member is not None:
+            try:
+                await member.send(
+                    "👑 **ONYX: THE ABSOLUTE**\n\n"
+                    "You have completed all 100 ONYX achievements.\n\n"
+                    f"Your permanent title is **{ABSOLUTE_TITLE}**.\n"
+                    "You have also received the exclusive Absolute "
+                    "Emblem, Absolute Aura, and Absolute Badge.\n\n"
+                    f"View your collection:\n{ACHIEVEMENTS_URL}"
+                )
+            except Exception:
+                log.warning(
+                    "Could not DM #101 unlock notification to user %s.",
+                    user_id,
+                )
 
         log.info(
-            "Achievement #101 unlocked for user %s.",
+            "ONYX Achievement #101 unlocked for user %s.",
             user_id,
         )
 
-    return True
+    return newly_unlocked
