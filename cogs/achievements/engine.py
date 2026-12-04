@@ -437,6 +437,22 @@ async def evaluate(bot, uid, guild=None, member=None, source="automatic"):
     if new:
         await notify(member, guild, new)
 
+    # Check whether the member has completed all 100 achievements.
+    try:
+        from cogs.achievements.absolute import evaluate_absolute
+
+        await evaluate_absolute(
+            bot,
+            uid,
+            member=member,
+            source=source,
+        )
+    except Exception:
+        log.exception(
+            "Could not evaluate Achievement #101 for user %s",
+            uid,
+        )
+
     return new
 
 
