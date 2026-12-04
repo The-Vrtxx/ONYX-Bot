@@ -427,7 +427,7 @@ async def evaluate(bot, uid, guild=None, member=None, source="automatic"):
         )
 
     if new:
-        await notify(member, guild, new)
+        await notify(bot, uid, member, new)
 
     # Evaluate special achievement #101 after regular achievements.
     try:
@@ -448,22 +448,100 @@ async def evaluate(bot, uid, guild=None, member=None, source="automatic"):
     return new
 
 
-async def notify(member, guild, new):
-    """Privately direct members to the website when achievements unlock."""
-    if member is None:
-        return
+async def notify(bot, uid, member, new):
+    """DM exact details for newly unlocked achievements."""
 
-    message = (
-        "🏆 **You unlocked an ONYX achievement!**\n"
-        "Your achievement collection has been updated.\n\n"
-        "View your achievements and progress on the ONYX website:\n"
-        f"{ACHIEVEMENTS_URL}"
+    if member is None:
+        try:
+            member = bot.get_user(int(uid))
+            if member is None:
+                member = await bot.fetch_user(int(uid))
+        except Exception:
+            log.warning(
+                "Could not find user %s for achievement DM.",
+                uid,
+            )
+            return
+
+    levels = bot.get_cog("Levels")
+    xp_rewards = bot.get_cog("XPRewards")
+    xp_settings = {}
+
+    if levels is not None and xp_rewards is not None:
+        try:
+            xp_settings = await levels.get_leveling_settings() or {}
+        except Exception:
+            log.exception(
+                "Could not load achievement XP settings for user %s.",
+                uid,
+            )
+
+    messages = ["🏆 **ONYX ACHIEVEMENT UNLOCKED!**"]
+
+    for achievement_id, definition in new:
+        name = definition.get("name") or achievement_id
+        description = definition.get("description") or (
+            "A new achievement has been added to your collection."
+        )
+        category = str(
+            definition.get("category") or "Achievement"
+        ).replace("_", " ").title()
+
+        tier = str(
+            definition.get("tier") or "Bronze"
+        ).title()
+
+        messages.append(
+            f"\n🏆 **{name}**\n"
+            f"{description}\n"
+            f"**Category:** {category}\n"
+            f"**Tier:** {tier}"
+        )
+
+        tier_key = TIER_XP_SETTINGS.get(
+            tier.casefold(),
+            "achievement_bronze_xp",
+        )
+
+        base_xp = int(
+            xp_settings.get(tier_key, 0) or 0
+        )
+
+        if (
+            xp_settings.get("achievement_enabled", True)
+            and base_xp > 0
+        ):
+            messages.append(
+                f"• **XP Reward:** {base_xp:,} base XP"
+            )
+
+        credits = int(
+            definition.get("reward", 0) or 0
+        )
+
+        if credits > 0:
+            messages.append(
+                f"• **ONYX Credits:** {credits:,}"
+            )
+
+        title = definition.get("title")
+
+        if title:
+            messages.append(
+                f"• **Title Unlocked:** {title}"
+            )
+
+    messages.append(
+        f"\nView your achievements and progress:\n{ACHIEVEMENTS_URL}"
     )
 
     try:
-        await member.send(message)
+        await member.send("\n".join(messages))
     except Exception:
-        pass
+        log.warning(
+            "Could not DM achievement details to user %s.",
+            uid,
+        )
 
 
 async def record_command(bot, ctx):
@@ -480,7 +558,7 @@ async def record_command(bot, ctx):
         INSERT INTO onyx_achievement_seen_commands
             (user_id, command_name, category)
         VALUES (?, ?, ?)
-        ON CONFLICT(user_id, command_name) DO NOTHING
+        ON CONFLICT(user_id,command_name) DO NOTHING
         """,
         (uid, command_name, category),
     )
@@ -491,7 +569,7 @@ async def record_command(bot, ctx):
             INSERT INTO onyx_achievement_seen_guilds
                 (user_id, guild_id)
             VALUES (?, ?)
-            ON CONFLICT(user_id, guild_id) DO NOTHING
+            ON CONFLICT(user_id,guild_id) DO NOTHING
             """,
             (uid, ctx.guild.id),
         )
@@ -501,7 +579,7 @@ async def record_command(bot, ctx):
         INSERT INTO onyx_achievement_seen_days
             (user_id, active_day)
         VALUES (?, ?)
-        ON CONFLICT(user_id, active_day) DO NOTHING
+        ON CONFLICT(user_id,active_day) DO NOTHING
         """,
         (uid, utc_day()),
     )
@@ -564,7 +642,7 @@ async def record_message(bot, message):
         INSERT INTO onyx_achievement_seen_guilds
             (user_id, guild_id)
         VALUES (?, ?)
-        ON CONFLICT(user_id, guild_id) DO NOTHING
+        ON CONFLICT(user_id,guild_id) DO NOTHING
         """,
         (uid, message.guild.id),
     )
@@ -574,7 +652,7 @@ async def record_message(bot, message):
         INSERT INTO onyx_achievement_seen_days
             (user_id, active_day)
         VALUES (?, ?)
-        ON CONFLICT(user_id, active_day) DO NOTHING
+        ON CONFLICT(user_id,active_day) DO NOTHING
         """,
         (uid, utc_day()),
     )
