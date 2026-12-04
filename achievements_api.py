@@ -311,8 +311,18 @@ async def get_achievement_data(pool, user_id):
         for row in title_rows
     ]
 
-    unlocked_count = len(unlocks)
+    # Count only the original visible achievements.
+    # Achievement #101 must not inflate the original collection total.
+    unlocked_count = sum(
+        1 for achievement_id in ACHIEVEMENTS
+        if achievement_id in unlocks
+    )
     total_count = len(ACHIEVEMENTS)
+
+    # Achievement #101 is tracked separately from the original 100.
+    absolute_row = unlocks.get("absolute_101")
+    regular_unlocked = unlocked_count
+    secret_total = len(SECRET_ACHIEVEMENTS)
 
     return {
         "success": True,
@@ -327,10 +337,10 @@ async def get_achievement_data(pool, user_id):
                 if total_count else 0
             ),
             "secret_unlocked": unlocked_secrets,
-            "secret_total": len(SECRET_ACHIEVEMENTS),
+            "secret_total": secret_total,
             "secret_locked": max(
                 0,
-                len(SECRET_ACHIEVEMENTS) - unlocked_secrets,
+                secret_total - unlocked_secrets,
             ),
             "titles_earned": len(titles),
         },
@@ -338,6 +348,41 @@ async def get_achievement_data(pool, user_id):
         "achievements": achievements,
         "secrets": secrets,
         "titles": titles,
+
+        "absolute": {
+            "id": "absolute_101",
+            "number": 101,
+            "name": "ONYX: THE ABSOLUTE",
+            "title_reward": "The Eternal Sovereign",
+            "unlocked": absolute_row is not None,
+            "unlocked_at": (
+                absolute_row["unlocked_at"]
+                if absolute_row else None
+            ),
+            "regular_unlocked": regular_unlocked,
+            "regular_total": total_count,
+            "secret_unlocked": unlocked_secrets,
+            "secret_total": secret_total,
+            "total_required": total_count + secret_total,
+            "total_unlocked": regular_unlocked + unlocked_secrets,
+            "rewards": [
+                {
+                    "category": "emblem",
+                    "item_id": "absolute_emblem",
+                    "name": "The Absolute Emblem",
+                },
+                {
+                    "category": "effect",
+                    "item_id": "absolute_aura",
+                    "name": "The Absolute Aura",
+                },
+                {
+                    "category": "badge",
+                    "item_id": "absolute_badge",
+                    "name": "The Absolute Badge",
+                },
+            ],
+        },
 
         "equipped_title": (
             equipped_row["title"]
