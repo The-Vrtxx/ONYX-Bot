@@ -40,6 +40,7 @@ from cogs.economy.games._mines import (
 from cogs.economy.games._roulette import RouletteView
 from cogs.economy.games._crash import CrashView
 from cogs.economy.games._baccarat import BaccaratView
+from cogs.economy.games._higher_lower import HigherLowerView
 from cogs.economy.games._manager import ArcadeManager
 from cogs.economy.games._streak_views import StreakDecisionView
 
@@ -763,6 +764,35 @@ class Economy(commands.Cog):
             view=view,
         )
 
+     @commands.command(
+        name="higherlower",
+        aliases=["hl", "higher_lower"],
+        help="Play Higher or Lower. Usage: ,higherlower <amount|half|all>",
+    )
+    async def higherlower(self, ctx, amount: str):
+        game_result = await self.begin_game(
+            ctx,
+            amount,
+            "higher_lower_wager",
+        )
+
+        if not game_result:
+            return
+
+        reference, amount = game_result
+
+        view = HigherLowerView(
+            self.bot,
+            ctx.author.id,
+            amount,
+            reference,
+            result_handler=self.arcade.result_handler,
+        )
+
+        await ctx.send(
+            embed=view.current_embed(),
+            view=view,
+        ) 
     @commands.command(
         name="slots",
         help="Play the ONYX slot machine. Usage: ,slots <amount|half|all>",
