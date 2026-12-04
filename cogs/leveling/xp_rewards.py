@@ -65,7 +65,17 @@ class XPRewards(commands.Cog):
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        # Safely migrate older XP reward event tables.
+        await self.bot.db.execute("""
+            ALTER TABLE onyx_xp_reward_events
+            ADD COLUMN IF NOT EXISTS base_amount INTEGER NOT NULL DEFAULT 0
+        """)
 
+        await self.bot.db.execute("""
+            ALTER TABLE onyx_xp_reward_events
+            ADD COLUMN IF NOT EXISTS awarded_amount INTEGER NOT NULL DEFAULT 0
+        """)
+        
         if not self.voice_rewards.is_running():
             self.voice_rewards.start()
 
