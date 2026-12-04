@@ -217,7 +217,6 @@ async def _award_achievement_xp(bot, uid, achievement_id, definition):
         if amount <= 0:
             return
 
-        # XPRewards uses this event key to prevent duplicate XP payouts.
         await xp_rewards.award_activity(
             user_id=int(uid),
             reward_key="achievement_unlock",
@@ -276,8 +275,6 @@ async def _award_achievement_credits(
                     reference_id=f"achievement:{achievement_id}",
                 )
 
-                # A duplicate means the original credit transaction already
-                # succeeded. Mark it paid instead of attempting another grant.
                 if result.get("ok") or result.get("duplicate"):
                     await conn.execute(
                         """
@@ -388,8 +385,6 @@ async def evaluate(bot, uid, guild=None, member=None, source="automatic"):
             )
 
             if not inserted:
-                # Another evaluation may have unlocked it concurrently.
-                # Fetch its record so any pending rewards can still recover.
                 unlock_row = await db.fetchone(
                     """
                     SELECT achievement_id, unlocked_at, reward_paid, source
@@ -409,7 +404,6 @@ async def evaluate(bot, uid, guild=None, member=None, source="automatic"):
                 }
                 new.append((achievement_id, definition))
 
-        # Retry-safe XP: XPRewards deduplicates this achievement's event key.
         await _award_achievement_xp(
             bot,
             uid,
@@ -417,7 +411,6 @@ async def evaluate(bot, uid, guild=None, member=None, source="automatic"):
             definition,
         )
 
-        # Retry-safe credits: the transaction reference prevents double pay.
         await _award_achievement_credits(
             db,
             uid,
@@ -426,7 +419,6 @@ async def evaluate(bot, uid, guild=None, member=None, source="automatic"):
             int(unlock_row.get("reward_paid", 0) or 0),
         )
 
-        # Titles are also restored idempotently if a previous attempt failed.
         await _ensure_achievement_title(
             db,
             uid,
@@ -437,7 +429,7 @@ async def evaluate(bot, uid, guild=None, member=None, source="automatic"):
     if new:
         await notify(member, guild, new)
 
-    # Check whether the member has completed all 100 achievements.
+    # Evaluate special achievement #101 after regular achievements.
     try:
         from cogs.achievements.absolute import evaluate_absolute
 
@@ -471,7 +463,6 @@ async def notify(member, guild, new):
     try:
         await member.send(message)
     except Exception:
-        # DMs may be disabled. Never fall back to a public announcement.
         pass
 
 
