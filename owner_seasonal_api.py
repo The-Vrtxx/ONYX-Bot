@@ -1,6 +1,9 @@
 
-"""Owner-only API for managing ONYX Seasonal Shop sections."""
+"""
+Owner-only API for managing ONYX Seasonal Shop sections.
+"""
 
+import json
 import re
 
 from aiohttp import web
@@ -215,15 +218,92 @@ def register_seasonal_routes(app, require_owner):
             "section": section_dict(row)
         })
 
+    async def delete_section(request):
+        await require_owner(request)
+        await ensure_seasonal_sections_table(request.app["db"])
+
+        section_id = request.match_info["section_id"]
+
+        async with request.app["db"].acquire() as conn:
+            async with conn.transaction():
+
+                section = await conn.fetchrow(
+                    """
+                    SELECT section_id
+                    FROM onyx_seasonal_sections
+                    WHERE section_id=$1
+                    FOR UPDATE
+                    """,
+                    section_id
+                )
+
+                if section is None:
+                    return web.json_response(
+                        {"error": "Seasonal section not found."},
+                        status=404
+                    )
+
+                assets = await conn.fetch("""
+                    SELECT asset_id, metadata_json
+                    FROM onyx_asset_catalog
+                    WHERE metadata_json::jsonb ->> 'seasonal_section'=$1
+                    FOR UPDATE
+                """, section_id)
+
+                for asset in assets:
+                    raw_metadata = asset["metadata_json"]
+
+                    try:
+                        metadata = json.loads(raw_metadata or "{}")
+                    except (TypeError, ValueError):
+                        metadata = {}
+
+                    if not isinstance(metadata, dict):
+                        metadata = {}
+
+                    metadata.pop("seasonal_section", None)
+
+                    await conn.execute("""
+                        UPDATE onyx_asset_catalog
+                        SET metadata_json=$1,
+                            version=version+1,
+                            updated_at=CURRENT_TIMESTAMP
+                        WHERE asset_id=$2
+                    """,
+                        json.dumps(metadata, separators=(",", ":")),
+                        asset["asset_id"]
+                    )
+
+                await conn.execute(
+                    """
+                    DELETE FROM onyx_seasonal_sections
+                    WHERE section_id=$1
+                    """,
+                    section_id
+                )
+
+        return web.json_response({
+            "ok": True,
+            "deleted_section": section_id,
+            "assets_returned_to_general": len(assets)
+        })
+
     app.router.add_get(
         "/api/owner/seasonal-sections",
         list_sections
     )
+
     app.router.add_post(
         "/api/owner/seasonal-sections",
         create_section
     )
+
     app.router.add_patch(
         "/api/owner/seasonal-sections/{section_id}",
         update_section
+    )
+
+    app.router.add_delete(
+        "/api/owner/seasonal-sections/{section_id}",
+        delete_section
     )
