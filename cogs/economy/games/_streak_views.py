@@ -1,12 +1,46 @@
 
 """ONYX arcade streak decision and game-selection views."""
 
+import logging
+
 import discord
 
 from currency_system import MAX_CREDITS
 from cogs.economy._common import make_embed, money
 from cogs.economy.games._controls import get_arcade_config
 from cogs.economy.games._streaks import cash_out_streak
+
+
+log = logging.getLogger(__name__)
+
+
+async def get_streak_xp_earned(bot, user_id, streak_id):
+    """Return the actual XP awarded across every round in this streak."""
+
+    try:
+        row = await bot.db.fetchone(
+            """
+            SELECT COALESCE(SUM(awarded_amount), 0) AS total
+            FROM onyx_xp_reward_events
+            WHERE user_id=?
+              AND reward_key='arcade'
+              AND event_key LIKE ?
+            """,
+            (
+                int(user_id),
+                f"arcade:{str(streak_id)}:%",
+            ),
+        )
+
+        return int(row["total"] or 0) if row else 0
+
+    except Exception:
+        log.exception(
+            "Could not retrieve arcade XP total for user %s, streak %s",
+            user_id,
+            streak_id,
+        )
+        return 0
 
 
 class StreakDecisionView(discord.ui.View):
@@ -29,7 +63,8 @@ class StreakDecisionView(discord.ui.View):
     async def interaction_check(self, interaction):
         if interaction.user.id != self.user_id:
             await interaction.response.send_message(
-                "This streak belongs to another player.", ephemeral=True
+                "This streak belongs to another player.",
+                ephemeral=True,
             )
             return False
 
@@ -139,26 +174,40 @@ class StreakDecisionView(discord.ui.View):
                     ephemeral=True,
                 )
 
+            # Read the actual XP event records for every round in this streak.
+            xp_earned = await get_streak_xp_earned(
+                self.bot,
+                self.user_id,
+                self.streak["streak_id"],
+            )
+
             self.finished = True
 
             for child in self.children:
                 child.disabled = True
 
+            description = (
+                f"🎉 You secured **{money(result['amount'])} Credits!**\n\n"
+                f"**Streak Wins:** {result['streak_wins']}\n"
+                f"**New Balance:** {money(result['credits'])}\n\n"
+                f"✨ **GLOBAL XP EARNED:** +{xp_earned:,} XP\n\n"
+                "Your ONYX streak is complete."
+            )
+
             await interaction.response.edit_message(
                 embed=make_embed(
                     "💰 STREAK CASHED OUT",
-                    (
-                        f"🎉 You secured **{money(result['amount'])}**!\n\n"
-                        f"**Streak Wins:** {result['streak_wins']}\n"
-                        f"**New Balance:** {money(result['credits'])}\n\n"
-                        "Your ONYX streak is complete."
-                    ),
+                    description,
                 ),
                 view=self,
             )
 
         except Exception:
             self.processing = False
+            log.exception(
+                "Could not complete streak cashout display for user %s.",
+                self.user_id,
+            )
             raise
 
     @discord.ui.button(
