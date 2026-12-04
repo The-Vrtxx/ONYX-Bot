@@ -764,7 +764,7 @@ class Economy(commands.Cog):
             view=view,
         )
 
-     @commands.command(
+    @commands.command(
         name="higherlower",
         aliases=["hl", "higher_lower"],
         help="Play Higher or Lower. Usage: ,higherlower <amount|half|all>",
