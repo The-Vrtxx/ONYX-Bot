@@ -27,6 +27,7 @@ COLOR = discord.Color.from_rgb(25, 190, 190)
 ARCADE_GAMES = {
     "blackjack", "slots", "dice", "betflip",
     "mines", "roulette", "crash", "baccarat",
+    "higher_lower",
 }
 
 
