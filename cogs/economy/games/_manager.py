@@ -45,6 +45,7 @@ GAME_NAMES = {
     "roulette": "🎡 ONYX ROULETTE",
     "crash": "🚀 ONYX CRASH",
     "baccarat": "🃏 ONYX BACCARAT",
+    "higher_lower": "🃏 ONYX HIGHER OR LOWER",
 }
 
 
@@ -280,6 +281,71 @@ class ArcadeManager:
                     f"{money(original_payout)} was limited to "
                     f"{money(payout)} by the current arcade settings."
                 )
+
+        # Higher or Lower is deliberately a non-streak game.
+        # Settle its Credits directly and record the result through the
+        # normal XP/achievement/statistics pipeline. Never create,
+        # advance, cash out, or lose a streak from this game.
+        if game == "higher_lower":
+            settlement_source = {
+                "win": "higher_lower_payout",
+                "push": "higher_lower_push",
+            }.get(outcome)
+
+            if settlement_source:
+                paid = await pay_out(
+                    self.bot,
+                    user_id,
+                    payout,
+                    settlement_source,
+                    game_view.reference,
+                    display_name=display_name,
+                    username=username,
+                )
+
+                if paid and paid.get("ok"):
+                    actual_payout = int(
+                        paid.get("paid_amount", payout)
+                    )
+
+                    if paid.get("capped"):
+                        result_text += (
+                            "\n\n⚠️ **Payout limit applied:** "
+                            f"Your return was capped at "
+                            f"{money(actual_payout)}."
+                        )
+
+                    xp_result = await self.record_stats(
+                        game_view,
+                        outcome,
+                        actual_payout,
+                    )
+                    result_text += format_arcade_xp_result(xp_result)
+
+                else:
+                    result_text += (
+                        "\n\n⚠️ Your Credits payout could not be "
+                        "processed. Please contact an ONYX administrator."
+                    )
+
+            else:
+                xp_result = await self.record_stats(
+                    game_view,
+                    outcome,
+                    0,
+                )
+                result_text += format_arcade_xp_result(xp_result)
+
+            return await edit_game_message(
+                interaction,
+                embed=game_result_embed(
+                    game_view, game, result_text
+                ),
+                **game_result_file(
+                    game_view, game, result_text
+                ),
+                view=None,
+            )
 
         blackjack_settlement = (
             getattr(game_view, "settlement", None)
