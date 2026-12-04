@@ -526,17 +526,24 @@ class Economy(commands.Cog):
                 f"Try again in **{hours}h {minutes}m**."
             )
 
+        async with self.bot.db.pool.acquire() as conn:
+            wallet = await get_credit_balance(conn, ctx.author.id)
+
+        current_balance = int(wallet["credits"])
+
         if amount:
             title = f"💰 ONYX {action.title()}"
             message = (
                 f"{ctx.author.mention}, you received "
-                f"**{money(amount)}**!"
+                f"**{money(amount)}**!\n"
+                f"**New balance:** {money(current_balance)}"
             )
         else:
             title = "🪙 No luck this time"
             message = (
                 "Nobody had any spare Credits to give you. "
-                "Try again later."
+                "Try again later.\n"
+                f"**Current balance:** {money(current_balance)}"
             )
 
         await ctx.send(embed=make_embed(title, message))
