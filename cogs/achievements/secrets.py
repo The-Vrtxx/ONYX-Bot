@@ -66,6 +66,7 @@ async def unlock_secret(bot, user, secret_id, guild=None, source="discovery"):
     """Unlock a secret once, award its title, and privately notify the member."""
 
     definition = SECRET_ACHIEVEMENTS.get(secret_id)
+
     if not definition or user is None:
         return False
 
@@ -115,16 +116,46 @@ async def unlock_secret(bot, user, secret_id, guild=None, source="discovery"):
             user.id,
         )
 
-    try:
-        await user.send(
-            "🏆 **You unlocked an ONYX achievement!**\n"
-            "A secret achievement has been added to your collection.\n\n"
-            f"View your achievements on the ONYX website:\n{ACHIEVEMENTS_URL}"
-        )
-    except Exception:
-        log.debug("Could not DM secret unlock to user %s.", user.id)
+    # Reveal the secret's actual details only after it is unlocked.
+    secret_name = definition.get("name") or (
+        secret_id.replace("_", " ").title()
+    )
 
-    log.info("Secret achievement %s unlocked for user %s.", secret_id, user.id)
+    secret_description = definition.get("description") or (
+        "A hidden discovery has been added to your collection."
+    )
+
+    secret_icon = definition.get("icon") or "🕵️"
+    secret_title = definition.get("title")
+
+    message = (
+        f"{secret_icon} **SECRET ACHIEVEMENT UNLOCKED!**\n\n"
+        f"**{secret_name}**\n"
+        f"{secret_description}\n"
+        "**Category:** Secret Achievement"
+    )
+
+    if secret_title:
+        message += f"\n• **Title Unlocked:** {secret_title}"
+
+    message += (
+        f"\n\nView your secret discoveries:\n{ACHIEVEMENTS_URL}"
+    )
+
+    try:
+        await user.send(message)
+    except Exception:
+        log.debug(
+            "Could not DM secret unlock to user %s.",
+            user.id,
+        )
+
+    log.info(
+        "Secret achievement %s unlocked for user %s.",
+        secret_id,
+        user.id,
+    )
+
     return True
 
 
@@ -146,6 +177,7 @@ async def evaluate_secret_metrics(bot, user, guild=None, source="activity"):
             continue
 
         target = int(definition.get("threshold", 0))
+
         if target <= 0:
             continue
 
@@ -164,7 +196,12 @@ async def evaluate_secret_metrics(bot, user, guild=None, source="activity"):
     return unlocked
 
 
-async def sync_level_progress(bot, user, guild=None, source="level_progress"):
+async def sync_level_progress(
+    bot,
+    user,
+    guild=None,
+    source="level_progress",
+):
     """
     Synchronize real global level and Prestige values into achievement metrics.
 
@@ -218,6 +255,7 @@ async def record_command_category(bot, user, category, guild=None):
         return []
 
     category = str(category).strip().casefold()
+
     if not category:
         return []
 
