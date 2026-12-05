@@ -351,7 +351,7 @@ class Levels(commands.Cog):
             ALTER TABLE onyx_global_level_settings
             ADD COLUMN IF NOT EXISTS rankup_announcements_enabled
             BOOLEAN NOT NULL DEFAULT TRUE
-        """) 
+        """)
 
         await self.bot.db.execute("""
             INSERT INTO onyx_global_level_settings (
@@ -413,7 +413,7 @@ class Levels(commands.Cog):
                         "weekly_enabled",
                         "arcade_enabled",
                         "achievement_enabled",
-                        "rankup_announcements_enabled", 
+                        "rankup_announcements_enabled",
                     }
 
                     for key, default in defaults.items():
@@ -531,16 +531,55 @@ class Levels(commands.Cog):
         return int(wallet["tokens"]) if wallet else 0
 
     async def equipped_cosmetics(self, user_id: int):
+        """Load equipped cosmetics and custom theme colors for the rank card."""
         await self.bot.db.execute(
             "INSERT INTO onyx_profile_equipped (user_id) VALUES (?) "
             "ON CONFLICT(user_id) DO NOTHING",
             (user_id,),
         )
+
         row = await self.bot.db.fetchone(
             "SELECT * FROM onyx_profile_equipped WHERE user_id=?",
             (user_id,),
         )
-        return dict(row) if row is not None else {}
+
+        cosmetics = dict(row) if row is not None else {}
+
+        # Load custom theme colors from the Asset Library.
+        theme_id = str(cosmetics.get("theme_id") or "onyx").strip()
+
+        if theme_id.lower() != "onyx":
+            theme_row = await self.bot.db.fetchone(
+                """
+                SELECT metadata_json
+                FROM onyx_asset_catalog
+                WHERE LOWER(category) = 'theme'
+                  AND LOWER(item_id) = LOWER(?)
+                  AND is_active = 1
+                LIMIT 1
+                """,
+                (theme_id,),
+            )
+
+            if theme_row and theme_row["metadata_json"]:
+                metadata = theme_row["metadata_json"]
+
+                if isinstance(metadata, str):
+                    try:
+                        metadata = json.loads(metadata)
+                    except (TypeError, ValueError):
+                        metadata = {}
+
+                if isinstance(metadata, dict):
+                    theme_colors = (
+                        metadata.get("theme_colors")
+                        or metadata.get("colors")
+                    )
+
+                    if isinstance(theme_colors, dict):
+                        cosmetics["theme_colors"] = theme_colors
+
+        return cosmetics
 
     async def sync_achievement_progress(self, user_id: int):
         """Immediately sync global level and Prestige achievements."""
@@ -714,7 +753,7 @@ class Levels(commands.Cog):
 
         return old, new, gained_levels
 
-    
+
     async def add_xp(
         self,
         user_id: int,
@@ -767,7 +806,7 @@ class Levels(commands.Cog):
         except discord.HTTPException:
             pass
 
-    
+
     @commands.Cog.listener()
     async def on_message(self, message):
         # Temporary XP diagnostics. Message content is never logged.
