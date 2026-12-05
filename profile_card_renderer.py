@@ -153,7 +153,8 @@ def _get_cosmetic_asset(category, item_id):
     except Exception:
         image = None
 
-    with _cosmetic_asset_cache_lock:
+    # FIX: Use the lock name defined at the top of this file.
+    with _cosmetic_cache_lock:
         _cosmetic_asset_cache[asset_id] = (
             now,
             image.copy() if image else None,
