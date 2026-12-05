@@ -153,7 +153,7 @@ def _get_cosmetic_asset(category, item_id):
     except Exception:
         image = None
 
-    with _cosmetic_cache_lock:
+    with _cosmetic_asset_cache_lock:
         _cosmetic_asset_cache[asset_id] = (
             now,
             image.copy() if image else None,
@@ -191,6 +191,25 @@ CARD_EFFECTS = {
     "electric_pulse": (100, 150, 255),
     "cosmic_aura": (175, 115, 255),
 }
+
+
+def _hex_to_rgb(value, fallback):
+    """Convert a validated #RRGGBB theme color to an RGB tuple."""
+    if not isinstance(value, str):
+        return fallback
+
+    value = value.strip()
+
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        return fallback
+
+    try:
+        return tuple(
+            int(value[index:index + 2], 16)
+            for index in (1, 3, 5)
+        )
+    except (TypeError, ValueError):
+        return fallback
 
 
 def xp_needed(level: int) -> int:
@@ -342,6 +361,27 @@ def render_onyx_profile_card(
     cosmetic_title_id = cosmetics.get("title_id")
 
     theme = CARD_THEMES.get(theme_key, CARD_THEMES["onyx"])
+
+    # Custom themes use the same metadata fields as the website preview:
+    # metadata.theme_colors.start, end, and accent.
+    custom_theme_colors = cosmetics.get("theme_colors")
+
+    if isinstance(custom_theme_colors, dict):
+        theme = (
+            _hex_to_rgb(
+                custom_theme_colors.get("start"),
+                theme[0],
+            ),
+            _hex_to_rgb(
+                custom_theme_colors.get("end"),
+                theme[1],
+            ),
+            _hex_to_rgb(
+                custom_theme_colors.get("accent"),
+                theme[2],
+            ),
+        )
+
     frame_color = CARD_FRAMES.get(frame_key, CARD_FRAMES["default"])
     accent = theme[2]
 
