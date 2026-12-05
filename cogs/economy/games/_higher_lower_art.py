@@ -1,5 +1,5 @@
 
-"""ONYX Higher or Lower three-card casino table artwork."""
+"""ONYX Higher or Lower premium casino table artwork."""
 
 from io import BytesIO
 
@@ -21,9 +21,10 @@ from cogs.economy.games._blackjack_art import (
 
 FONT_BRAND = load_font(29, True)
 FONT_TITLE = load_font(38, True)
-FONT_LABEL = load_font(18, True)
-FONT_SMALL = load_font(17, True)
-FONT_VALUE = load_font(25, True)
+FONT_LABEL = load_font(17, True)
+FONT_SMALL = load_font(15, True)
+FONT_VALUE = load_font(23, True)
+FONT_HISTORY = load_font(17, True)
 
 
 def render_higher_lower_table(
@@ -36,13 +37,23 @@ def render_higher_lower_table(
     previous_card=None,
     next_card=None,
     result="",
+    card_history=None,
+    next_multiplier=None,
+    next_potential=None,
+    risk_level=None,
+    milestone=None,
 ):
     """Render the ONYX three-card Higher or Lower casino table."""
 
     image = create_background()
     draw = ImageDraw.Draw(image)
 
-    # ONYX CASINO HEADER
+    card_history = card_history or []
+
+    # ---------------------------------------------------------
+    # HEADER
+    # ---------------------------------------------------------
+
     draw.text(
         (105, 25),
         "ONYX",
@@ -90,7 +101,32 @@ def render_higher_lower_table(
         WHITE,
     )
 
+    # ---------------------------------------------------------
+    # MILESTONE BANNER
+    # ---------------------------------------------------------
+
+    if milestone:
+        draw.rounded_rectangle(
+            (280, 177, 720, 211),
+            radius=13,
+            fill=(105, 75, 18),
+            outline=GOLD_LIGHT,
+            width=2,
+        )
+
+        centered(
+            draw,
+            WIDTH // 2,
+            182,
+            str(milestone).upper(),
+            FONT_SMALL,
+            WHITE,
+        )
+
+    # ---------------------------------------------------------
     # THREE-CARD PROGRESSION
+    # ---------------------------------------------------------
+
     card_y = 250
     card_scale = 1.35
     card_width = int(116 * card_scale)
@@ -119,13 +155,13 @@ def render_higher_lower_table(
         centered(
             draw,
             x + card_width // 2,
-            210,
+            220,
             label,
             FONT_LABEL,
             WHITE,
         )
 
-    # LEFT: Previous card, or starting card before the first guess.
+    # LEFT: Previous card, or starting card.
     left_card = previous_card or current_card
 
     draw_card(
@@ -136,7 +172,7 @@ def render_higher_lower_table(
         scale=card_scale,
     )
 
-    # MIDDLE: Newly revealed current card.
+    # MIDDLE: Revealed card after a guess.
     if previous_card is not None:
         draw_card(
             draw,
@@ -168,7 +204,7 @@ def render_higher_lower_table(
             GOLD_LIGHT,
         )
 
-    # RIGHT: Always a hidden ONYX card back during the game.
+    # RIGHT: Hidden mystery card.
     draw_card(
         draw,
         positions[2],
@@ -178,7 +214,35 @@ def render_higher_lower_table(
         hidden=True,
     )
 
+    # ---------------------------------------------------------
+    # RECENT CARD HISTORY
+    # ---------------------------------------------------------
+
+    draw.text(
+        (110, 480),
+        "RECENT CARDS",
+        font=FONT_SMALL,
+        fill=GOLD_LIGHT,
+    )
+
+    if card_history:
+        history_text = "   •   ".join(
+            str(card) for card in card_history[-5:]
+        )
+    else:
+        history_text = "Your revealed cards will appear here"
+
+    draw.text(
+        (270, 480),
+        history_text,
+        font=FONT_HISTORY,
+        fill=WHITE,
+    )
+
+    # ---------------------------------------------------------
     # STATUS PANEL
+    # ---------------------------------------------------------
+
     draw.rounded_rectangle(
         (105, 515, 895, 720),
         radius=22,
@@ -187,49 +251,102 @@ def render_higher_lower_table(
         width=3,
     )
 
+    # Current multiplier
     draw.text(
-        (135, 540),
+        (130, 540),
         "MULTIPLIER",
         font=FONT_SMALL,
         fill=GOLD_LIGHT,
     )
 
     draw.text(
-        (135, 570),
+        (130, 570),
         f"{float(multiplier):.2f}x",
         font=FONT_VALUE,
         fill=WHITE,
     )
 
+    # Current potential return
     draw.text(
-        (390, 540),
-        "POTENTIAL RETURN",
+        (330, 540),
+        "CURRENT RETURN",
         font=FONT_SMALL,
         fill=GOLD_LIGHT,
     )
 
     draw.text(
-        (390, 570),
-        f"{int(potential):,} Credits",
+        (330, 570),
+        f"{int(potential):,}",
         font=FONT_VALUE,
         fill=WHITE,
     )
 
+    # Next successful guess
     draw.text(
-        (680, 540),
+        (550, 540),
+        "NEXT RETURN",
+        font=FONT_SMALL,
+        fill=GOLD_LIGHT,
+    )
+
+    next_return_value = (
+        int(next_potential)
+        if next_potential is not None
+        else int(potential)
+    )
+
+    draw.text(
+        (550, 570),
+        f"{next_return_value:,}",
+        font=FONT_VALUE,
+        fill=WHITE,
+    )
+
+    # Current profit
+    draw.text(
+        (755, 540),
         "PROFIT",
         font=FONT_SMALL,
         fill=GOLD_LIGHT,
     )
 
     draw.text(
-        (680, 570),
+        (755, 570),
         f"{int(profit):,}",
         font=FONT_VALUE,
         fill=WHITE,
     )
 
+    # Next multiplier and risk
+    next_mult = (
+        float(next_multiplier)
+        if next_multiplier is not None
+        else float(multiplier)
+    )
+
+    draw.text(
+        (135, 635),
+        f"NEXT MULTIPLIER: {next_mult:.2f}x",
+        font=FONT_SMALL,
+        fill=WHITE,
+    )
+
+    if risk_level:
+        risk_text = f"RISK: {str(risk_level).upper()}"
+    else:
+        risk_text = "RISK: CALCULATED FROM REMAINING CARDS"
+
+    draw.text(
+        (550, 635),
+        risk_text,
+        font=FONT_SMALL,
+        fill=GOLD_LIGHT,
+    )
+
+    # ---------------------------------------------------------
     # LIVE ODDS
+    # ---------------------------------------------------------
+
     if odds:
         total = max(1, int(odds.get("total", 0)))
 
@@ -254,7 +371,10 @@ def render_higher_lower_table(
         WHITE,
     )
 
-    # CLEAN FOOTER — no result text or overlapping lettering.
+    # ---------------------------------------------------------
+    # CLEAN FOOTER
+    # ---------------------------------------------------------
+
     draw.rounded_rectangle(
         (250, 805, 750, 846),
         radius=14,
@@ -271,6 +391,10 @@ def render_higher_lower_table(
         FONT_SMALL,
         WHITE,
     )
+
+    # ---------------------------------------------------------
+    # EXPORT
+    # ---------------------------------------------------------
 
     output = BytesIO()
 
