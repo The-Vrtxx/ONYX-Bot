@@ -2,6 +2,7 @@
 """Read-only profile data and shared PNG rendering for the ONYX website."""
 
 import asyncio
+import json
 
 from aiohttp import web
 
@@ -49,7 +50,8 @@ def default_cosmetics():
 
 
 async def fetch_profile_card_records(request, user_id):
-    """Fetch the member's progression and equipped card cosmetics once."""
+    """Fetch progression, equipped cosmetics, and custom theme colors."""
+
     async with request.app["db"].acquire() as conn:
         level_row = await conn.fetchrow(
             """
@@ -70,8 +72,47 @@ async def fetch_profile_card_records(request, user_id):
             user_id,
         )
 
+        theme_colors = None
+
+        theme_id = (
+            str(equipped_row["theme_id"])
+            if equipped_row and equipped_row["theme_id"]
+            else "onyx"
+        )
+
+        if theme_id != "onyx":
+            theme_row = await conn.fetchrow(
+                """
+                SELECT metadata_json
+                FROM onyx_asset_catalog
+                WHERE LOWER(category) = 'theme'
+                  AND item_id = $1
+                  AND is_active = TRUE
+                LIMIT 1
+                """,
+                theme_id,
+            )
+
+            if theme_row and theme_row["metadata_json"]:
+                metadata = theme_row["metadata_json"]
+
+                if isinstance(metadata, str):
+                    try:
+                        metadata = json.loads(metadata)
+                    except (TypeError, ValueError):
+                        metadata = {}
+
+                if isinstance(metadata, dict):
+                    theme_colors = (
+                        metadata.get("theme_colors")
+                        or metadata.get("colors")
+                    )
+
     row = dict(level_row) if level_row else default_profile_row()
     cosmetics = dict(equipped_row) if equipped_row else default_cosmetics()
+
+    if theme_colors:
+        cosmetics["theme_colors"] = theme_colors
 
     # Older database rows or deployments may not yet have a category value.
     cosmetics.setdefault("frame_category", "frame")
