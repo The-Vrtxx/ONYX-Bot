@@ -1,5 +1,5 @@
 
-"""ONYX Higher or Lower casino table artwork."""
+"""ONYX Higher or Lower three-card casino table artwork."""
 
 from io import BytesIO
 
@@ -12,7 +12,6 @@ from cogs.economy.games._blackjack_art import (
     WHITE,
     GOLD,
     GOLD_LIGHT,
-    TEAL,
     create_background,
     draw_card,
     centered,
@@ -22,9 +21,9 @@ from cogs.economy.games._blackjack_art import (
 
 FONT_BRAND = load_font(29, True)
 FONT_TITLE = load_font(38, True)
-FONT_LABEL = load_font(23, True)
-FONT_SMALL = load_font(18, True)
-FONT_VALUE = load_font(27, True)
+FONT_LABEL = load_font(18, True)
+FONT_SMALL = load_font(17, True)
+FONT_VALUE = load_font(25, True)
 
 
 def render_higher_lower_table(
@@ -38,7 +37,7 @@ def render_higher_lower_table(
     next_card=None,
     result="",
 ):
-    """Render the ONYX Higher or Lower casino table."""
+    """Render the ONYX three-card Higher or Lower casino table."""
 
     image = create_background()
     draw = ImageDraw.Draw(image)
@@ -91,66 +90,95 @@ def render_higher_lower_table(
         WHITE,
     )
 
-    # CARD AREA
-    draw.text(
-        (180, 220),
-        "PREVIOUS",
-        font=FONT_LABEL,
-        fill=WHITE,
+    # THREE-CARD PROGRESSION
+    card_y = 250
+    card_scale = 1.35
+    card_width = int(116 * card_scale)
+    card_height = int(162 * card_scale)
+
+    positions = (
+        105,
+        422,
+        739,
     )
 
-    draw.text(
-        (650, 220),
-        "NEXT CARD",
-        font=FONT_LABEL,
-        fill=WHITE,
+    if previous_card is None:
+        left_label = "CURRENT"
+        middle_label = "NEXT"
+    else:
+        left_label = "PREVIOUS"
+        middle_label = "CURRENT"
+
+    labels = (
+        (left_label, positions[0]),
+        (middle_label, positions[1]),
+        ("MYSTERY", positions[2]),
     )
 
+    for label, x in labels:
+        centered(
+            draw,
+            x + card_width // 2,
+            210,
+            label,
+            FONT_LABEL,
+            WHITE,
+        )
+
+    # LEFT: Previous card, or starting card before the first guess.
+    left_card = previous_card or current_card
+
+    draw_card(
+        draw,
+        positions[0],
+        card_y,
+        left_card,
+        scale=card_scale,
+    )
+
+    # MIDDLE: Newly revealed current card.
     if previous_card is not None:
         draw_card(
             draw,
-            205,
-            265,
-            previous_card,
-            scale=1.35,
-        )
-    else:
-        draw_card(
-            draw,
-            205,
-            265,
+            positions[1],
+            card_y,
             current_card,
-            scale=1.35,
-        )
-
-    if next_card is not None:
-        draw_card(
-            draw,
-            650,
-            265,
-            next_card,
-            scale=1.35,
+            scale=card_scale,
         )
     else:
-        draw_card(
-            draw,
-            650,
-            265,
-            ("ONYX", 0, "♠"),
-            scale=1.35,
-            hidden=True,
+        draw.rounded_rectangle(
+            (
+                positions[1],
+                card_y,
+                positions[1] + card_width,
+                card_y + card_height,
+            ),
+            radius=12,
+            fill=(8, 69, 47),
+            outline=(90, 164, 106),
+            width=3,
         )
 
-    centered(
+        centered(
+            draw,
+            positions[1] + card_width // 2,
+            card_y + 90,
+            "READY",
+            FONT_SMALL,
+            GOLD_LIGHT,
+        )
+
+    # RIGHT: Always a hidden ONYX card back during the game.
+    draw_card(
         draw,
-        WIDTH // 2,
-        330,
-        "VS",
-        FONT_TITLE,
-        GOLD_LIGHT,
+        positions[2],
+        card_y,
+        ("ONYX", 0, "♠"),
+        scale=card_scale,
+        hidden=True,
     )
 
-    # GAME STATUS PANEL
+    # STATUS PANEL
     draw.rounded_rectangle(
         (105, 515, 895, 720),
         radius=22,
@@ -226,23 +254,22 @@ def render_higher_lower_table(
         WHITE,
     )
 
-    if result:
-        centered(
-            draw,
-            WIDTH // 2,
-            795,
-            result[:90],
-            FONT_SMALL,
-            GOLD_LIGHT,
-        )
+    # CLEAN FOOTER — no result text or overlapping lettering.
+    draw.rounded_rectangle(
+        (250, 805, 750, 846),
+        radius=14,
+        fill=(8, 69, 47),
+        outline=(40, 153, 113),
+        width=2,
+    )
 
     centered(
         draw,
         WIDTH // 2,
-        835,
+        815,
         "ONYX CASINO  •  HIGHER OR LOWER",
         FONT_SMALL,
-        (225, 238, 220),
+        WHITE,
     )
 
     output = BytesIO()
