@@ -479,4 +479,4 @@ class HigherLowerView(PlayerView):
         row=1,
     )
     async def cashout(self, interaction, button):
-        await self.cash_out(interaction, button)
+        await self.cash_out(interaction)
