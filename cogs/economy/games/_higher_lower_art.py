@@ -25,6 +25,108 @@ FONT_LABEL = load_font(17, True)
 FONT_SMALL = load_font(15, True)
 FONT_VALUE = load_font(23, True)
 FONT_HISTORY = load_font(17, True)
+FONT_RESULT = load_font(25, True)
+
+
+RESULT_STYLES = {
+    "win": {
+        "title": "YOU WIN!",
+        "subtitle": "PAYOUT AWARDED",
+        "fill": (10, 91, 55),
+        "outline": (90, 220, 145),
+        "text": (205, 255, 215),
+    },
+    "loss": {
+        "title": "GAME OVER",
+        "subtitle": "WAGER LOST",
+        "fill": (105, 28, 35),
+        "outline": (235, 95, 95),
+        "text": (255, 210, 210),
+    },
+    "push": {
+        "title": "PUSH",
+        "subtitle": "WAGER RETURNED",
+        "fill": (27, 66, 105),
+        "outline": (105, 180, 245),
+        "text": (215, 235, 255),
+    },
+    "cashout": {
+        "title": "CASHED OUT",
+        "subtitle": "WIN SECURED",
+        "fill": (105, 75, 18),
+        "outline": GOLD_LIGHT,
+        "text": (255, 235, 175),
+    },
+}
+
+
+def classify_result(result):
+    """Identify the final outcome from the result text supplied by the game."""
+    text = str(result or "").lower()
+
+    if not text:
+        return None
+
+    if "cashed out" in text:
+        return "cashout"
+
+    if "tie!" in text or "push" in text:
+        return "push"
+
+    if "wrong guess" in text or "lost your wager" in text:
+        return "loss"
+
+    if (
+        "completed the entire deck" in text
+        or "completed the deck" in text
+        or "deck cleared" in text
+    ):
+        return "win"
+
+    return None
+
+
+def draw_result_tile(draw, x, y, width, height, style):
+    """Draw a distinct result panel in place of the mystery card."""
+    draw.rounded_rectangle(
+        (x, y, x + width, y + height),
+        radius=15,
+        fill=style["fill"],
+        outline=style["outline"],
+        width=4,
+    )
+
+    inset = 10
+
+    draw.rounded_rectangle(
+        (
+            x + inset,
+            y + inset,
+            x + width - inset,
+            y + height - inset,
+        ),
+        radius=10,
+        outline=style["outline"],
+        width=2,
+    )
+
+    centered(
+        draw,
+        x + width // 2,
+        y + 70,
+        style["title"],
+        FONT_RESULT,
+        style["text"],
+    )
+
+    centered(
+        draw,
+        x + width // 2,
+        y + 116,
+        style["subtitle"],
+        FONT_SMALL,
+        WHITE,
+    )
 
 
 def render_higher_lower_table(
@@ -49,6 +151,8 @@ def render_higher_lower_table(
     draw = ImageDraw.Draw(image)
 
     card_history = card_history or []
+    result_type = classify_result(result)
+    result_style = RESULT_STYLES.get(result_type)
 
     # ---------------------------------------------------------
     # HEADER
@@ -102,10 +206,28 @@ def render_higher_lower_table(
     )
 
     # ---------------------------------------------------------
-    # MILESTONE BANNER
+    # RESULT OR MILESTONE BANNER
     # ---------------------------------------------------------
 
-    if milestone:
+    if result_style:
+        draw.rounded_rectangle(
+            (280, 177, 720, 211),
+            radius=13,
+            fill=result_style["fill"],
+            outline=result_style["outline"],
+            width=2,
+        )
+
+        centered(
+            draw,
+            WIDTH // 2,
+            182,
+            result_style["title"],
+            FONT_SMALL,
+            result_style["text"],
+        )
+
+    elif milestone:
         draw.rounded_rectangle(
             (280, 177, 720, 211),
             radius=13,
@@ -145,10 +267,16 @@ def render_higher_lower_table(
         left_label = "PREVIOUS"
         middle_label = "CURRENT"
 
+    right_label = (
+        "FINAL RESULT"
+        if result_style
+        else "MYSTERY"
+    )
+
     labels = (
         (left_label, positions[0]),
         (middle_label, positions[1]),
-        ("MYSTERY", positions[2]),
+        (right_label, positions[2]),
     )
 
     for label, x in labels:
@@ -204,15 +332,25 @@ def render_higher_lower_table(
             GOLD_LIGHT,
         )
 
-    # RIGHT: Hidden mystery card.
-    draw_card(
-        draw,
-        positions[2],
-        card_y,
-        ("ONYX", 0, "♠"),
-        scale=card_scale,
-        hidden=True,
-    )
+    # RIGHT: Mystery card during play, result panel after settlement.
+    if result_style:
+        draw_result_tile(
+            draw,
+            positions[2],
+            card_y,
+            card_width,
+            card_height,
+            result_style,
+        )
+    else:
+        draw_card(
+            draw,
+            positions[2],
+            card_y,
+            ("ONYX", 0, "♠"),
+            scale=card_scale,
+            hidden=True,
+        )
 
     # ---------------------------------------------------------
     # RECENT CARD HISTORY
@@ -243,15 +381,20 @@ def render_higher_lower_table(
     # STATUS PANEL
     # ---------------------------------------------------------
 
+    panel_outline = (
+        result_style["outline"]
+        if result_style
+        else GOLD
+    )
+
     draw.rounded_rectangle(
         (105, 515, 895, 720),
         radius=22,
         fill=(8, 69, 47),
-        outline=GOLD,
+        outline=panel_outline,
         width=3,
     )
 
-    # Current multiplier
     draw.text(
         (130, 540),
         "MULTIPLIER",
@@ -266,7 +409,6 @@ def render_higher_lower_table(
         fill=WHITE,
     )
 
-    # Current potential return
     draw.text(
         (330, 540),
         "CURRENT RETURN",
@@ -281,7 +423,6 @@ def render_higher_lower_table(
         fill=WHITE,
     )
 
-    # Next successful guess
     draw.text(
         (550, 540),
         "NEXT RETURN",
@@ -302,7 +443,6 @@ def render_higher_lower_table(
         fill=WHITE,
     )
 
-    # Current profit
     draw.text(
         (755, 540),
         "PROFIT",
@@ -317,7 +457,6 @@ def render_higher_lower_table(
         fill=WHITE,
     )
 
-    # Next multiplier and risk
     next_mult = (
         float(next_multiplier)
         if next_multiplier is not None
@@ -331,7 +470,9 @@ def render_higher_lower_table(
         fill=WHITE,
     )
 
-    if risk_level:
+    if result_style:
+        risk_text = "GAME SETTLED"
+    elif risk_level:
         risk_text = f"RISK: {str(risk_level).upper()}"
     else:
         risk_text = "RISK: CALCULATED FROM REMAINING CARDS"
@@ -347,7 +488,7 @@ def render_higher_lower_table(
     # LIVE ODDS
     # ---------------------------------------------------------
 
-    if odds:
+    if odds and not result_style:
         total = max(1, int(odds.get("total", 0)))
 
         higher = int(odds.get("higher", 0))
@@ -359,6 +500,10 @@ def render_higher_lower_table(
             f"     LOWER  {lower / total * 100:.1f}%"
             f"     TIE  {equal / total * 100:.1f}%"
         )
+
+    elif result_style:
+        odds_text = result_style["subtitle"]
+
     else:
         odds_text = "Make your prediction."
 
@@ -372,22 +517,34 @@ def render_higher_lower_table(
     )
 
     # ---------------------------------------------------------
-    # CLEAN FOOTER
+    # FOOTER
     # ---------------------------------------------------------
+
+    footer_outline = (
+        result_style["outline"]
+        if result_style
+        else (40, 153, 113)
+    )
 
     draw.rounded_rectangle(
         (250, 805, 750, 846),
         radius=14,
         fill=(8, 69, 47),
-        outline=(40, 153, 113),
+        outline=footer_outline,
         width=2,
+    )
+
+    footer_text = (
+        f"ONYX CASINO  •  {result_style['title']}"
+        if result_style
+        else "ONYX CASINO  •  HIGHER OR LOWER"
     )
 
     centered(
         draw,
         WIDTH // 2,
         815,
-        "ONYX CASINO  •  HIGHER OR LOWER",
+        footer_text,
         FONT_SMALL,
         WHITE,
     )
