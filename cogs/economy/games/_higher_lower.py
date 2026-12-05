@@ -1,8 +1,8 @@
 
 """ONYX Higher or Lower card game.
 
-Uses the ONYX Casino table renderer and deliberately has no streak mechanics.
-Ace is the lowest card.
+Uses the ONYX Casino table renderer and deliberately has no ONYX streak
+mechanics. Ace is the lowest card.
 """
 
 import random
@@ -35,6 +35,13 @@ RANKS = (
     ("Q", 12),
     ("K", 13),
 )
+
+MILESTONES = {
+    3: "🔥 3 CORRECT!",
+    5: "⭐ 5 CORRECT!",
+    7: "💎 7 CORRECT!",
+    10: "👑 10 CORRECT!",
+}
 
 
 class HigherLowerView(PlayerView):
@@ -85,11 +92,22 @@ class HigherLowerView(PlayerView):
         self.last_result = "Make your first prediction!"
         self.last_guess = None
 
+        # Visual-only progression history. This is not an ONYX streak.
+        self.card_history = [
+            self.card_history_text(self.current_card)
+        ]
+
+        self.milestone_message = None
+
         self.update_buttons()
 
     @staticmethod
     def card_text(card):
         return f"**{card['rank']}{card['suit']}**"
+
+    @staticmethod
+    def card_history_text(card):
+        return f"{card['rank']}{card['suit']}"
 
     @staticmethod
     def card_color(card):
@@ -117,7 +135,16 @@ class HigherLowerView(PlayerView):
             self.current_potential_return() - self.bet,
         )
 
+    def next_multiplier_value(self):
+        return self.multiplier + self.MULTIPLIER_STEP
+
+    def next_potential_return(self):
+        return int(
+            round(self.bet * self.next_multiplier_value())
+        )
+
     def get_odds(self):
+        """Calculate exact odds using the cards still in the deck."""
         total = len(self.deck)
 
         if total <= 0:
@@ -131,17 +158,20 @@ class HigherLowerView(PlayerView):
         current_value = self.current_card["value"]
 
         higher = sum(
-            1 for card in self.deck
+            1
+            for card in self.deck
             if card["value"] > current_value
         )
 
         lower = sum(
-            1 for card in self.deck
+            1
+            for card in self.deck
             if card["value"] < current_value
         )
 
         equal = sum(
-            1 for card in self.deck
+            1
+            for card in self.deck
             if card["value"] == current_value
         )
 
@@ -151,6 +181,34 @@ class HigherLowerView(PlayerView):
             "equal": equal,
             "total": total,
         }
+
+    def get_risk_level(self):
+        """Estimate risk using the better of the two available choices.
+
+        A tie is not counted as a successful Higher or Lower prediction.
+        This is a best-choice indicator, not a prediction of which button
+        the player will select.
+        """
+        odds = self.get_odds()
+        total = odds["total"]
+
+        if total <= 0:
+            return "N/A"
+
+        best_direction = max(
+            odds["higher"],
+            odds["lower"],
+        )
+
+        best_chance = best_direction / total
+
+        if best_chance >= 0.65:
+            return "LOW"
+
+        if best_chance >= 0.45:
+            return "MODERATE"
+
+        return "HIGH"
 
     def format_odds(self):
         odds = self.get_odds()
@@ -174,9 +232,10 @@ class HigherLowerView(PlayerView):
 
     def table_file(self, result=""):
         """Render the current casino table image."""
-
         return render_higher_lower_table(
-            current_card=self.card_art_tuple(self.current_card),
+            current_card=self.card_art_tuple(
+                self.current_card
+            ),
             wager=self.bet,
             multiplier=self.multiplier,
             potential=self.current_potential_return(),
@@ -184,29 +243,48 @@ class HigherLowerView(PlayerView):
             odds=self.get_odds(),
             previous_card=(
                 self.card_art_tuple(self.previous_card)
-                if self.previous_card else None
+                if self.previous_card
+                else None
             ),
             next_card=(
                 self.card_art_tuple(self.revealed_card)
-                if self.revealed_card else None
+                if self.revealed_card
+                else None
             ),
             result=result,
+            card_history=self.card_history[-5:],
+            next_multiplier=self.next_multiplier_value(),
+            next_potential=self.next_potential_return(),
+            risk_level=self.get_risk_level(),
+            milestone=self.milestone_message,
         )
 
     def current_embed(self, result=""):
         """Build the embed that displays the casino table."""
+        odds = self.get_odds()
 
         embed = discord.Embed(
             title="🃏 ONYX HIGHER OR LOWER",
             description=(
                 f"**Wager:** {money(self.bet)}\n"
-                f"**Current card:** {self.card_text(self.current_card)}\n"
-                f"**Card order:** A, 2, 3, 4, 5, 6, 7, 8, 9, 10, J, Q, K\n\n"
+                f"**Current card:** "
+                f"{self.card_text(self.current_card)}\n"
+                "**Card order:** "
+                "A, 2, 3, 4, 5, 6, 7, 8, 9, 10, J, Q, K\n\n"
                 f"**Correct guesses:** {self.correct_guesses}\n"
                 f"**Multiplier:** {self.multiplier:.2f}x\n"
-                f"**Potential return:** {money(self.current_potential_return())}\n"
-                f"**Potential profit:** {money(self.current_profit())}\n\n"
-                f"{result or self.last_result}\n\n"
+                f"**Current return:** "
+                f"{money(self.current_potential_return())}\n"
+                f"**Current profit:** "
+                f"{money(self.current_profit())}\n\n"
+                f"**Next multiplier:** "
+                f"{self.next_multiplier_value():.2f}x\n"
+                f"**Next correct return:** "
+                f"{money(self.next_potential_return())}\n"
+                f"**Best-choice risk:** {self.get_risk_level()}\n\n"
+                f"{self.format_odds()}\n\n"
+                f"{result or self.last_result}\n"
+                f"{self.milestone_message or ''}\n\n"
                 "**Choose Higher or Lower.**"
             ),
             color=discord.Color.from_rgb(20, 150, 85),
@@ -215,6 +293,7 @@ class HigherLowerView(PlayerView):
         embed.set_image(
             url="attachment://onyx_higher_lower.png"
         )
+
         embed.set_footer(
             text="ONYX CASINO • ACE LOW • KING HIGH"
         )
@@ -233,11 +312,17 @@ class HigherLowerView(PlayerView):
                 "onyx_higher_lower_higher",
                 "onyx_higher_lower_lower",
             }:
-                child.disabled = self.finished or not self.deck
+                child.disabled = (
+                    self.finished
+                    or not self.deck
+                )
 
-    async def update_game_message(self, interaction, result=""):
+    async def update_game_message(
+        self,
+        interaction,
+        result="",
+    ):
         """Update the live message and replace its table artwork."""
-
         self.update_buttons()
 
         image_file = self.table_file(result=result)
@@ -325,6 +410,12 @@ class HigherLowerView(PlayerView):
                 ephemeral=True,
             )
 
+        if direction not in {"higher", "lower"}:
+            return await interaction.response.send_message(
+                "That is not a valid prediction.",
+                ephemeral=True,
+            )
+
         if not self.deck:
             return await self.settle_result(
                 interaction,
@@ -333,7 +424,8 @@ class HigherLowerView(PlayerView):
                 (
                     "🏆 **You completed the deck!**\n"
                     f"Correct guesses: **{self.correct_guesses}**\n"
-                    f"Final return: {money(self.current_potential_return())}"
+                    f"Final return: "
+                    f"{money(self.current_potential_return())}"
                 ),
             )
 
@@ -346,6 +438,14 @@ class HigherLowerView(PlayerView):
             self.previous_card = previous_card
             self.revealed_card = next_card
             self.current_card = next_card
+
+            self.card_history.append(
+                self.card_history_text(next_card)
+            )
+            self.card_history = self.card_history[-20:]
+
+            # Clear the previous celebration before evaluating this draw.
+            self.milestone_message = None
 
             if next_card["value"] == previous_card["value"]:
                 self.last_result = (
@@ -372,7 +472,8 @@ class HigherLowerView(PlayerView):
             if not won:
                 self.last_result = (
                     "❌ **Wrong guess!**\n"
-                    f"Previous card: {self.card_text(previous_card)}\n"
+                    f"Previous card: "
+                    f"{self.card_text(previous_card)}\n"
                     f"Next card: {self.card_text(next_card)}\n"
                     f"You lost your wager of {money(self.bet)}."
                 )
@@ -390,11 +491,21 @@ class HigherLowerView(PlayerView):
             self.multiplier += self.MULTIPLIER_STEP
             self.last_guess = direction
 
+            self.milestone_message = MILESTONES.get(
+                self.correct_guesses
+            )
+
             self.last_result = (
                 f"🎉 **Correct!** The next card was "
                 f"{self.card_text(next_card)}.\n"
-                f"Your multiplier increased to **{self.multiplier:.2f}x**."
+                f"Your multiplier increased to "
+                f"**{self.multiplier:.2f}x**."
             )
+
+            if self.milestone_message:
+                self.last_result += (
+                    f"\n\n{self.milestone_message}"
+                )
 
             self.update_buttons()
 
@@ -407,9 +518,12 @@ class HigherLowerView(PlayerView):
                     self.current_potential_return(),
                     (
                         "🏆 **You completed the entire deck!**\n"
-                        f"Correct guesses: **{self.correct_guesses}**\n"
-                        f"Final multiplier: **{self.multiplier:.2f}x**\n"
-                        f"Final return: {money(self.current_potential_return())}"
+                        f"Correct guesses: "
+                        f"**{self.correct_guesses}**\n"
+                        f"Final multiplier: "
+                        f"**{self.multiplier:.2f}x**\n"
+                        f"Final return: "
+                        f"{money(self.current_potential_return())}"
                     ),
                 )
 
