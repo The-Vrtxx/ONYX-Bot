@@ -123,6 +123,11 @@ def game_result_embed(game_view, game, result_text):
             result=result_text,
         )
 
+    if game == "higher_lower":
+        return game_view.current_embed(
+            result=result_text,
+        )
+
     return make_embed(
         GAME_NAMES.get(game, "ONYX ARCADE"),
         result_text,
@@ -130,18 +135,26 @@ def game_result_embed(game_view, game, result_text):
 
 
 def game_result_file(game_view, game, result_text):
-    """Attach the generated Blackjack table to the result message."""
+    """Attach the generated game artwork to the result message."""
 
-    if game != "blackjack":
-        return {}
+    if game == "blackjack":
+        return {
+            "file": game_view.table_file(
+                reveal=True,
+                result=result_text,
+            ),
+            "attachments": [],
+        }
 
-    return {
-        "file": game_view.table_file(
-            reveal=True,
-            result=result_text,
-        ),
-        "attachments": [],
-    }
+    if game == "higher_lower":
+        return {
+            "file": game_view.table_file(
+                result=result_text,
+            ),
+            "attachments": [],
+        }
+
+    return {}
 
 
 def blackjack_display_files(game_view, reveal=False, result=""):
