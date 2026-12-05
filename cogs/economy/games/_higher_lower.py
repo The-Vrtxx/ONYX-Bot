@@ -1,8 +1,8 @@
 
 """ONYX Higher or Lower card game.
 
-A standalone progressive arcade game. It deliberately does not use
-streak mechanics, streak multipliers, or streak pots.
+Uses the ONYX Casino table renderer and deliberately has no streak mechanics.
+Ace is the lowest card.
 """
 
 import random
@@ -11,8 +11,11 @@ import discord
 
 from cogs.economy._common import (
     PlayerView,
-    make_embed,
     money,
+)
+
+from cogs.economy.games._higher_lower_art import (
+    render_higher_lower_table,
 )
 
 
@@ -74,6 +77,9 @@ class HigherLowerView(PlayerView):
         random.shuffle(self.deck)
 
         self.current_card = self.deck.pop()
+        self.previous_card = None
+        self.revealed_card = None
+
         self.multiplier = self.STARTING_MULTIPLIER
         self.correct_guesses = 0
         self.last_result = "Make your first prediction!"
@@ -83,36 +89,35 @@ class HigherLowerView(PlayerView):
 
     @staticmethod
     def card_text(card):
-        """Format a card for the game display."""
-
         return f"**{card['rank']}{card['suit']}**"
 
     @staticmethod
     def card_color(card):
-        """Return a readable color name for the card."""
-
         return (
             "Red"
             if card["suit"] in {"♥", "♦"}
             else "Black"
         )
 
-    def current_potential_return(self):
-        """Calculate the current gross return, including the wager."""
+    @staticmethod
+    def card_art_tuple(card):
+        """Convert a game card into the artwork renderer format."""
+        return (
+            card["rank"],
+            card["value"],
+            card["suit"],
+        )
 
+    def current_potential_return(self):
         return int(round(self.bet * self.multiplier))
 
     def current_profit(self):
-        """Calculate the current profit above the original wager."""
-
         return max(
             0,
             self.current_potential_return() - self.bet,
         )
 
     def get_odds(self):
-        """Calculate exact next-card odds from the remaining deck."""
-
         total = len(self.deck)
 
         if total <= 0:
@@ -148,8 +153,6 @@ class HigherLowerView(PlayerView):
         }
 
     def format_odds(self):
-        """Format exact odds as percentages."""
-
         odds = self.get_odds()
         total = odds["total"]
 
@@ -169,12 +172,62 @@ class HigherLowerView(PlayerView):
             f"({odds['equal']} cards)"
         )
 
-    def update_buttons(self):
-        """Enable or disable controls based on game state."""
+    def table_file(self, result=""):
+        """Render the current casino table image."""
 
+        return render_higher_lower_table(
+            current_card=self.card_art_tuple(self.current_card),
+            wager=self.bet,
+            multiplier=self.multiplier,
+            potential=self.current_potential_return(),
+            profit=self.current_profit(),
+            odds=self.get_odds(),
+            previous_card=(
+                self.card_art_tuple(self.previous_card)
+                if self.previous_card else None
+            ),
+            next_card=(
+                self.card_art_tuple(self.revealed_card)
+                if self.revealed_card else None
+            ),
+            result=result,
+        )
+
+    def current_embed(self, result=""):
+        """Build the embed that displays the casino table."""
+
+        embed = discord.Embed(
+            title="🃏 ONYX HIGHER OR LOWER",
+            description=(
+                f"**Wager:** {money(self.bet)}\n"
+                f"**Current card:** {self.card_text(self.current_card)}\n"
+                f"**Card order:** A, 2, 3, 4, 5, 6, 7, 8, 9, 10, J, Q, K\n\n"
+                f"**Correct guesses:** {self.correct_guesses}\n"
+                f"**Multiplier:** {self.multiplier:.2f}x\n"
+                f"**Potential return:** {money(self.current_potential_return())}\n"
+                f"**Potential profit:** {money(self.current_profit())}\n\n"
+                f"{result or self.last_result}\n\n"
+                "**Choose Higher or Lower.**"
+            ),
+            color=discord.Color.from_rgb(20, 150, 85),
+        )
+
+        embed.set_image(
+            url="attachment://onyx_higher_lower.png"
+        )
+        embed.set_footer(
+            text="ONYX CASINO • ACE LOW • KING HIGH"
+        )
+
+        return embed
+
+    def update_buttons(self):
         for child in self.children:
             if child.custom_id == "onyx_higher_lower_cashout":
-                child.disabled = self.correct_guesses <= 0
+                child.disabled = (
+                    self.correct_guesses <= 0
+                    or self.finished
+                )
 
             elif child.custom_id in {
                 "onyx_higher_lower_higher",
@@ -182,32 +235,26 @@ class HigherLowerView(PlayerView):
             }:
                 child.disabled = self.finished or not self.deck
 
-    def current_embed(self):
-        """Build the live game display."""
+    async def update_game_message(self, interaction, result=""):
+        """Update the live message and replace its table artwork."""
 
-        potential = self.current_potential_return()
-        profit = self.current_profit()
+        self.update_buttons()
 
-        description = (
-            f"**Your wager:** {money(self.bet)}\n"
-            f"**Current card:** {self.card_text(self.current_card)}\n"
-            f"**Card color:** {self.card_color(self.current_card)}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "**LIVE ODDS**\n"
-            f"{self.format_odds()}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"**Correct guesses:** {self.correct_guesses}\n"
-            f"**Current multiplier:** {self.multiplier:.2f}x\n"
-            f"**Potential return:** {money(potential)}\n"
-            f"**Potential profit:** {money(profit)}\n\n"
-            f"{self.last_result}\n\n"
-            "**Choose whether the next card will be higher or lower.**"
-        )
+        image_file = self.table_file(result=result)
+        embed = self.current_embed(result=result)
 
-        return make_embed(
-            "🃏 ONYX HIGHER OR LOWER",
-            description,
-        )
+        if interaction.response.is_done():
+            await interaction.edit_original_response(
+                embed=embed,
+                attachments=[image_file],
+                view=self,
+            )
+        else:
+            await interaction.response.edit_message(
+                embed=embed,
+                attachments=[image_file],
+                view=self,
+            )
 
     async def settle_result(
         self,
@@ -216,8 +263,6 @@ class HigherLowerView(PlayerView):
         payout,
         result_text,
     ):
-        """Finish the game through the normal arcade result manager."""
-
         if self.finished or self.settling:
             return await interaction.response.send_message(
                 "This game has already ended.",
@@ -238,7 +283,6 @@ class HigherLowerView(PlayerView):
                     result_text,
                 )
 
-            # This fallback is for standalone use only.
             from cogs.economy._common import pay_out
 
             if int(payout) > 0:
@@ -255,11 +299,19 @@ class HigherLowerView(PlayerView):
                         "\n\n⚠️ Your payout needs administrator review."
                     )
 
+            image_file = self.table_file(result=result_text)
+            embed = self.current_embed(result=result_text)
+
+            if interaction.response.is_done():
+                return await interaction.edit_original_response(
+                    embed=embed,
+                    attachments=[image_file],
+                    view=None,
+                )
+
             return await interaction.response.edit_message(
-                embed=make_embed(
-                    "🃏 ONYX HIGHER OR LOWER",
-                    result_text,
-                ),
+                embed=embed,
+                attachments=[image_file],
                 view=None,
             )
 
@@ -267,8 +319,6 @@ class HigherLowerView(PlayerView):
             self.settling = False
 
     async def guess(self, interaction, direction):
-        """Draw the next card and resolve the player's prediction."""
-
         if self.finished or self.settling:
             return await interaction.response.send_message(
                 "This game has already ended.",
@@ -283,7 +333,7 @@ class HigherLowerView(PlayerView):
                 (
                     "🏆 **You completed the deck!**\n"
                     f"Correct guesses: **{self.correct_guesses}**\n"
-                    f"Final return: **{money(self.current_potential_return())}**"
+                    f"Final return: {money(self.current_potential_return())}"
                 ),
             )
 
@@ -293,6 +343,8 @@ class HigherLowerView(PlayerView):
             previous_card = self.current_card
             next_card = self.deck.pop()
 
+            self.previous_card = previous_card
+            self.revealed_card = next_card
             self.current_card = next_card
 
             if next_card["value"] == previous_card["value"]:
@@ -319,7 +371,7 @@ class HigherLowerView(PlayerView):
 
             if not won:
                 self.last_result = (
-                    f"❌ **Wrong guess!**\n"
+                    "❌ **Wrong guess!**\n"
                     f"Previous card: {self.card_text(previous_card)}\n"
                     f"Next card: {self.card_text(next_card)}\n"
                     f"You lost your wager of {money(self.bet)}."
@@ -336,7 +388,6 @@ class HigherLowerView(PlayerView):
 
             self.correct_guesses += 1
             self.multiplier += self.MULTIPLIER_STEP
-
             self.last_guess = direction
 
             self.last_result = (
@@ -347,7 +398,6 @@ class HigherLowerView(PlayerView):
 
             self.update_buttons()
 
-            # If all cards have been drawn, automatically settle.
             if not self.deck:
                 self.settling = False
 
@@ -356,26 +406,24 @@ class HigherLowerView(PlayerView):
                     "win",
                     self.current_potential_return(),
                     (
-                        f"🏆 **You completed the entire deck!**\n"
+                        "🏆 **You completed the entire deck!**\n"
                         f"Correct guesses: **{self.correct_guesses}**\n"
                         f"Final multiplier: **{self.multiplier:.2f}x**\n"
-                        f"Final return: **{money(self.current_potential_return())}**"
+                        f"Final return: {money(self.current_potential_return())}"
                     ),
                 )
 
             self.settling = False
 
-            return await interaction.response.edit_message(
-                embed=self.current_embed(),
-                view=self,
+            return await self.update_game_message(
+                interaction,
+                result=self.last_result,
             )
 
         finally:
             self.settling = False
 
     async def cash_out(self, interaction):
-        """Collect the accumulated return after at least one correct guess."""
-
         if self.finished or self.settling:
             return await interaction.response.send_message(
                 "This game has already ended.",
@@ -431,4 +479,4 @@ class HigherLowerView(PlayerView):
         row=1,
     )
     async def cashout(self, interaction, button):
-        await self.cash_out(interaction)
+        await self.cash_out(interaction, button)
