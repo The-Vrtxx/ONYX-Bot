@@ -791,10 +791,10 @@ class Economy(commands.Cog):
 
         await ctx.send(
             embed=view.current_embed(),
+            file=view.table_file(),
             view=view,
-        ) 
+        )
 
-    
     @commands.command(
         name="slots",
         help="Play the ONYX slot machine. Usage: ,slots <amount|half|all>",
