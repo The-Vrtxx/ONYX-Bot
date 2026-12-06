@@ -24,7 +24,7 @@ ACTIVITY_METRICS = {
 
 
 async def get_daily_challenge_settings(conn):
-    """Load the current Daily Challenge settings and reset date."""
+    """Load current Daily Challenge settings and reset date."""
     await ensure_daily_challenge_tables(conn)
     await ensure_daily_challenge_progress_tables(conn)
 
@@ -42,8 +42,33 @@ async def get_daily_challenge_settings(conn):
     return settings, get_challenge_date(settings)
 
 
+async def increment_daily_metric(
+    conn,
+    user_id,
+    challenge_date,
+    metric,
+    amount=1,
+):
+    """Increment one member's daily challenge metric."""
+    await conn.execute("""
+        INSERT INTO onyx_daily_challenge_progress (
+            user_id,
+            challenge_date,
+            metric,
+            progress
+        )
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (user_id, challenge_date, metric)
+        DO UPDATE SET
+            progress =
+                onyx_daily_challenge_progress.progress
+                + EXCLUDED.progress,
+            updated_at = CURRENT_TIMESTAMP
+    """, user_id, challenge_date, metric, amount)
+
+
 async def record_daily_command_usage(bot, user_id, command_name):
-    """Record one successfully completed command and distinct command use."""
+    """Record successful command use and distinct command use."""
     if getattr(bot.db, "backend", None) != "postgres":
         return False
 
@@ -53,9 +78,7 @@ async def record_daily_command_usage(bot, user_id, command_name):
     if user_id <= 0 or not command_name:
         return False
 
-    pool = bot.db.pool
-
-    async with pool.acquire() as conn:
+    async with bot.db.pool.acquire() as conn:
         async with conn.transaction():
             settings, challenge_date = (
                 await get_daily_challenge_settings(conn)
@@ -64,20 +87,12 @@ async def record_daily_command_usage(bot, user_id, command_name):
             if not settings["enabled"]:
                 return False
 
-            await conn.execute("""
-                INSERT INTO onyx_daily_challenge_progress (
-                    user_id,
-                    challenge_date,
-                    metric,
-                    progress
-                )
-                VALUES ($1, $2, 'commands_used', 1)
-                ON CONFLICT (user_id, challenge_date, metric)
-                DO UPDATE SET
-                    progress =
-                        onyx_daily_challenge_progress.progress + 1,
-                    updated_at = CURRENT_TIMESTAMP
-            """, user_id, challenge_date)
+            await increment_daily_metric(
+                conn,
+                user_id,
+                challenge_date,
+                "commands_used",
+            )
 
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS onyx_daily_challenge_commands (
@@ -109,20 +124,12 @@ async def record_daily_command_usage(bot, user_id, command_name):
             """, user_id, challenge_date, command_name)
 
             if inserted:
-                await conn.execute("""
-                    INSERT INTO onyx_daily_challenge_progress (
-                        user_id,
-                        challenge_date,
-                        metric,
-                        progress
-                    )
-                    VALUES ($1, $2, 'unique_commands', 1)
-                    ON CONFLICT (user_id, challenge_date, metric)
-                    DO UPDATE SET
-                        progress =
-                            onyx_daily_challenge_progress.progress + 1,
-                        updated_at = CURRENT_TIMESTAMP
-                """, user_id, challenge_date)
+                await increment_daily_metric(
+                    conn,
+                    user_id,
+                    challenge_date,
+                    "unique_commands",
+                )
 
     return True
 
@@ -147,9 +154,7 @@ async def record_daily_activity_success(bot, user_id, activity):
         )
         return False
 
-    pool = bot.db.pool
-
-    async with pool.acquire() as conn:
+    async with bot.db.pool.acquire() as conn:
         async with conn.transaction():
             settings, challenge_date = (
                 await get_daily_challenge_settings(conn)
@@ -158,19 +163,56 @@ async def record_daily_activity_success(bot, user_id, activity):
             if not settings["enabled"]:
                 return False
 
-            await conn.execute("""
-                INSERT INTO onyx_daily_challenge_progress (
+            await increment_daily_metric(
+                conn,
+                user_id,
+                challenge_date,
+                metric,
+            )
+
+    return True
+
+
+async def record_daily_arcade_result(
+    bot,
+    user_id,
+    outcome,
+):
+    """Record one newly settled arcade round and any win."""
+    if getattr(bot.db, "backend", None) != "postgres":
+        return False
+
+    user_id = int(user_id)
+    outcome = str(outcome or "").strip().casefold()
+
+    if user_id <= 0:
+        return False
+
+    if outcome not in {"win", "loss", "push", "challenge"}:
+        return False
+
+    async with bot.db.pool.acquire() as conn:
+        async with conn.transaction():
+            settings, challenge_date = (
+                await get_daily_challenge_settings(conn)
+            )
+
+            if not settings["enabled"]:
+                return False
+
+            await increment_daily_metric(
+                conn,
+                user_id,
+                challenge_date,
+                "arcade_games",
+            )
+
+            if outcome == "win":
+                await increment_daily_metric(
+                    conn,
                     user_id,
                     challenge_date,
-                    metric,
-                    progress
+                    "arcade_wins",
                 )
-                VALUES ($1, $2, $3, 1)
-                ON CONFLICT (user_id, challenge_date, metric)
-                DO UPDATE SET
-                    progress =
-                        onyx_daily_challenge_progress.progress + 1,
-                    updated_at = CURRENT_TIMESTAMP
-            """, user_id, challenge_date, metric)
 
     return True
