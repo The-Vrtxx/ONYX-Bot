@@ -754,13 +754,17 @@ class Levels(commands.Cog):
         return old, new, gained_levels
 
 
+    
     async def add_xp(
         self,
         user_id: int,
         amount: int,
         event_key: str | None = None,
     ):
-        """Add XP atomically, optionally guaranteeing one award per event."""
+        """Add XP atomically and record successful Daily Challenge progress."""
+
+        user_id = int(user_id)
+        amount = int(amount)
 
         async with self._xp_lock:
             async with self.bot.db.transaction() as tx:
@@ -773,12 +777,35 @@ class Levels(commands.Cog):
                     )
                 )
 
-        # The XP transaction is committed and the lock is released.
-        # Achievement synchronization must not block other XP awards.
+        # The XP transaction has committed and the lock is released.
+        actual_awarded = (
+            int(new["lifetime_xp"]) - int(old["lifetime_xp"])
+        )
+
+        if actual_awarded > 0:
+            try:
+                from daily_challenge_tracking import (
+                    record_daily_xp_earned,
+                )
+
+                await record_daily_xp_earned(
+                    self.bot,
+                    user_id,
+                    actual_awarded,
+                )
+
+            except Exception:
+                log.exception(
+                    "Could not record Daily Challenge XP progress "
+                    "for user %s.",
+                    user_id,
+                )
+
         if gained_levels:
-            await self.sync_achievement_progress(int(user_id))
+            await self.sync_achievement_progress(user_id)
 
         return old, new, gained_levels
+
 
     async def announce_level_up(self, message, new_row):
         if not message.guild or not message.channel:
