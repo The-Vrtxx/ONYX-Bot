@@ -448,6 +448,36 @@ async def on_message(message):
 
 
 
+@bot.listen("on_command_completion")
+async def track_daily_challenge_command(ctx):
+    """Count successfully completed commands toward daily challenges."""
+    if ctx.author.bot or ctx.command is None:
+        return
+
+    try:
+        from daily_challenge_tracking import record_daily_command_usage
+
+        recorded = await record_daily_command_usage(
+            bot,
+            ctx.author.id,
+            ctx.command.qualified_name,
+        )
+
+        if recorded:
+            log.info(
+                "DAILY CHALLENGE COMMAND | user=%s | command=%s",
+                ctx.author.id,
+                ctx.command.qualified_name,
+            )
+
+    except Exception:
+        log.exception(
+            "Could not record daily command challenge progress "
+            "for user %s.",
+            ctx.author.id,
+        )
+
+
 @bot.event
 async def on_command_error(ctx, error):
     original = getattr(error, "original", error)
