@@ -215,15 +215,25 @@ def get_daily_challenges(challenge_date, count, settings=None):
         settings.get("disabled_challenges", [])
     )
 
+    challenge_overrides = settings.get(
+        "challenge_overrides", {}
+    )
+
     available = []
 
     for challenge_id, definition in CHALLENGE_POOL.items():
         if challenge_id in disabled_ids:
             continue
 
+        effective_definition = dict(definition)
+        overrides = challenge_overrides.get(challenge_id, {})
+
+        if isinstance(overrides, dict):
+            effective_definition.update(overrides)
+
         available.append({
             "id": challenge_id,
-            **definition,
+            **effective_definition,
         })
 
     for challenge in settings.get("custom_challenges", []):
