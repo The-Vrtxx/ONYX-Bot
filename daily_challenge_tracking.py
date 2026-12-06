@@ -216,3 +216,32 @@ async def record_daily_arcade_result(
                 )
 
     return True
+
+
+async def record_daily_message(bot, user_id):
+    """Record one human member message toward daily challenges."""
+    if getattr(bot.db, "backend", None) != "postgres":
+        return False
+
+    user_id = int(user_id)
+
+    if user_id <= 0:
+        return False
+
+    async with bot.db.pool.acquire() as conn:
+        async with conn.transaction():
+            settings, challenge_date = (
+                await get_daily_challenge_settings(conn)
+            )
+
+            if not settings["enabled"]:
+                return False
+
+            await increment_daily_metric(
+                conn,
+                user_id,
+                challenge_date,
+                "messages_sent",
+            )
+
+    return True
