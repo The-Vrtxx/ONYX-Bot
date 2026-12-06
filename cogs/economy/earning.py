@@ -475,7 +475,7 @@ class Earning(commands.Cog):
                 "Something went wrong while awarding your Credits."
             )
 
-                try:
+        try:
             await record_daily_activity_success(
                 self.bot,
                 ctx.author.id,
