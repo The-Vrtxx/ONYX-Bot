@@ -447,6 +447,27 @@ async def on_message(message):
     await bot.process_commands(message)
 
 
+@bot.listen("on_message")
+async def track_daily_challenge_message(message):
+    """Count human guild messages toward daily challenges."""
+    if message.author.bot or message.guild is None:
+        return
+
+    try:
+        from daily_challenge_tracking import record_daily_message
+
+        await record_daily_message(
+            bot,
+            message.author.id,
+        )
+
+    except Exception:
+        log.exception(
+            "Could not record Daily Challenge message progress "
+            "for user %s.",
+            message.author.id,
+        )
+
 
 @bot.listen("on_command_completion")
 async def track_daily_challenge_command(ctx):
