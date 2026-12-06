@@ -1,6 +1,8 @@
 
 """Bot-side Daily Challenge activity tracking helpers."""
 
+import logging
+
 from daily_challenges_api import (
     ensure_daily_challenge_progress_tables,
     get_challenge_date,
@@ -11,13 +13,37 @@ from owner_daily_challenges_api import (
     normalize_settings,
 )
 
+log = logging.getLogger(__name__)
+
+
+ACTIVITY_METRICS = {
+    "fish": "fish_success",
+    "hunt": "hunt_success",
+    "search": "search_success",
+}
+
+
+async def get_daily_challenge_settings(conn):
+    """Load the current Daily Challenge settings and reset date."""
+    await ensure_daily_challenge_tables(conn)
+    await ensure_daily_challenge_progress_tables(conn)
+
+    settings_row = await conn.fetchrow("""
+        SELECT settings
+        FROM onyx_daily_challenge_settings
+        WHERE id = 1
+    """)
+
+    settings = normalize_settings(
+        settings_row["settings"]
+        if settings_row else DEFAULT_SETTINGS
+    )
+
+    return settings, get_challenge_date(settings)
+
 
 async def record_daily_command_usage(bot, user_id, command_name):
-    """Record one successfully completed command and distinct command use.
-
-    A command counts once toward commands_used every time it completes.
-    A command name counts once toward unique_commands per member per day.
-    """
+    """Record one successfully completed command and distinct command use."""
     if getattr(bot.db, "backend", None) != "postgres":
         return False
 
@@ -31,24 +57,12 @@ async def record_daily_command_usage(bot, user_id, command_name):
 
     async with pool.acquire() as conn:
         async with conn.transaction():
-            await ensure_daily_challenge_tables(conn)
-            await ensure_daily_challenge_progress_tables(conn)
-
-            settings_row = await conn.fetchrow("""
-                SELECT settings
-                FROM onyx_daily_challenge_settings
-                WHERE id = 1
-            """)
-
-            settings = normalize_settings(
-                settings_row["settings"]
-                if settings_row else DEFAULT_SETTINGS
+            settings, challenge_date = (
+                await get_daily_challenge_settings(conn)
             )
 
             if not settings["enabled"]:
                 return False
-
-            challenge_date = get_challenge_date(settings)
 
             await conn.execute("""
                 INSERT INTO onyx_daily_challenge_progress (
@@ -109,5 +123,54 @@ async def record_daily_command_usage(bot, user_id, command_name):
                             onyx_daily_challenge_progress.progress + 1,
                         updated_at = CURRENT_TIMESTAMP
                 """, user_id, challenge_date)
+
+    return True
+
+
+async def record_daily_activity_success(bot, user_id, activity):
+    """Record a successful fish, hunt, or search activity."""
+    if getattr(bot.db, "backend", None) != "postgres":
+        return False
+
+    user_id = int(user_id)
+    activity = str(activity or "").strip().casefold()
+
+    if user_id <= 0:
+        return False
+
+    metric = ACTIVITY_METRICS.get(activity)
+
+    if not metric:
+        log.warning(
+            "Unknown Daily Challenge activity: %s",
+            activity,
+        )
+        return False
+
+    pool = bot.db.pool
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            settings, challenge_date = (
+                await get_daily_challenge_settings(conn)
+            )
+
+            if not settings["enabled"]:
+                return False
+
+            await conn.execute("""
+                INSERT INTO onyx_daily_challenge_progress (
+                    user_id,
+                    challenge_date,
+                    metric,
+                    progress
+                )
+                VALUES ($1, $2, $3, 1)
+                ON CONFLICT (user_id, challenge_date, metric)
+                DO UPDATE SET
+                    progress =
+                        onyx_daily_challenge_progress.progress + 1,
+                    updated_at = CURRENT_TIMESTAMP
+            """, user_id, challenge_date, metric)
 
     return True
