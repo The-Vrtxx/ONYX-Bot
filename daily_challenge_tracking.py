@@ -245,3 +245,34 @@ async def record_daily_message(bot, user_id):
             )
 
     return True
+
+
+async def record_daily_xp_earned(bot, user_id, amount):
+    """Record the actual amount of XP successfully awarded."""
+    if getattr(bot.db, "backend", None) != "postgres":
+        return False
+
+    user_id = int(user_id)
+    amount = int(amount)
+
+    if user_id <= 0 or amount <= 0:
+        return False
+
+    async with bot.db.pool.acquire() as conn:
+        async with conn.transaction():
+            settings, challenge_date = (
+                await get_daily_challenge_settings(conn)
+            )
+
+            if not settings["enabled"]:
+                return False
+
+            await increment_daily_metric(
+                conn,
+                user_id,
+                challenge_date,
+                "xp_earned",
+                amount,
+            )
+
+    return True
