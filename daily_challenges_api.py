@@ -701,6 +701,7 @@ async def claim_daily_challenge(request):
                 challenges = get_daily_challenges(
                     challenge_date,
                     settings["challenges_per_day"],
+                    settings,
                 )
 
                 challenge = next(
@@ -836,6 +837,7 @@ async def claim_daily_completion_bonus(request):
                 challenges = get_daily_challenges(
                     challenge_date,
                     settings["challenges_per_day"],
+                    settings,
                 )
 
                 metrics = await conn.fetch("""
