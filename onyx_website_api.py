@@ -33,6 +33,10 @@ from achievements_api import (
     register_achievement_routes,
 )
 
+from daily_challenges_api import (
+    register_daily_challenge_routes,
+)
+
 from currency_system import (
     ensure_currency_tables,
     get_credit_balance,
@@ -1418,6 +1422,10 @@ def create_app():
     register_profile_card_route(app, require_user, get_profile_card_display_name)
     register_profile_customization_routes(app)
     register_achievement_routes(app, require_user)
+
+    # MEMBER DAILY CHALLENGES
+    register_daily_challenge_routes(app, require_user)
+
     register_command_routes(app)
 
     return app
