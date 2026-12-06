@@ -2,11 +2,52 @@
 """Owner-only Daily Challenges configuration API for ONYX."""
 
 import json
+import re
 
 from aiohttp import web
 
 
 MAX_REWARD = 2_000_000_000
+MAX_CUSTOM_CHALLENGES = 50
+MAX_CHALLENGE_GOAL = 1_000_000
+
+BUILTIN_CHALLENGE_IDS = {
+    "use_commands_10",
+    "use_commands_20",
+    "different_commands_3",
+    "different_commands_5",
+    "send_messages_20",
+    "send_messages_40",
+    "earn_credits_250",
+    "earn_credits_500",
+    "play_arcade_3",
+    "play_arcade_5",
+    "win_arcade_2",
+    "win_arcade_3",
+    "fish_3",
+    "fish_5",
+    "hunt_2",
+    "hunt_3",
+    "search_3",
+    "search_5",
+    "earn_xp_250",
+    "earn_xp_500",
+}
+
+VALID_METRICS = {
+    "commands_used",
+    "unique_commands",
+    "messages_sent",
+    "credits_earned",
+    "arcade_games",
+    "arcade_wins",
+    "fish_success",
+    "hunt_success",
+    "search_success",
+    "xp_earned",
+}
+
+CUSTOM_ID_PATTERN = re.compile(r"^custom_[a-z0-9_]{3,48}$")
 
 DEFAULT_SETTINGS = {
     "enabled": True,
@@ -16,8 +57,9 @@ DEFAULT_SETTINGS = {
     "challenge_credit_reward": 100,
     "completion_bonus_xp": 400,
     "completion_bonus_credits": 500,
+    "disabled_challenges": [],
+    "custom_challenges": [],
 }
-
 
 INTEGER_BOUNDS = {
     "challenges_per_day": (1, 10),
@@ -39,6 +81,109 @@ def _raw_dict(raw):
         return {}
 
 
+def _normalize_custom_challenges(raw):
+    """Return only valid custom challenge definitions."""
+    if not isinstance(raw, list):
+        return []
+
+    result = []
+    seen_ids = set()
+
+    for item in raw[:MAX_CUSTOM_CHALLENGES]:
+        if not isinstance(item, dict):
+            continue
+
+        challenge_id = item.get("id")
+        title = item.get("title")
+        description = item.get("description")
+        metric = item.get("metric")
+        goal = item.get("goal")
+        category = item.get("category", "Custom")
+        icon = item.get("icon", "🎯")
+
+        if (
+            not isinstance(challenge_id, str)
+            or not CUSTOM_ID_PATTERN.fullmatch(challenge_id)
+            or challenge_id in seen_ids
+            or challenge_id in BUILTIN_CHALLENGE_IDS
+        ):
+            continue
+
+        if (
+            not isinstance(title, str)
+            or not title.strip()
+            or len(title.strip()) > 60
+        ):
+            continue
+
+        if (
+            not isinstance(description, str)
+            or not description.strip()
+            or len(description.strip()) > 180
+        ):
+            continue
+
+        if not isinstance(metric, str) or metric not in VALID_METRICS:
+            continue
+
+        if (
+            isinstance(goal, bool)
+            or not isinstance(goal, int)
+            or not 1 <= goal <= MAX_CHALLENGE_GOAL
+        ):
+            continue
+
+        if (
+            not isinstance(category, str)
+            or not category.strip()
+            or len(category.strip()) > 30
+        ):
+            continue
+
+        if (
+            not isinstance(icon, str)
+            or not icon.strip()
+            or len(icon) > 16
+        ):
+            continue
+
+        seen_ids.add(challenge_id)
+
+        result.append({
+            "id": challenge_id,
+            "title": title.strip(),
+            "description": description.strip(),
+            "metric": metric,
+            "goal": goal,
+            "category": category.strip(),
+            "icon": icon.strip(),
+        })
+
+    return result
+
+
+def _normalize_disabled_challenges(raw, custom_challenges):
+    """Keep disabled IDs limited to known challenges."""
+    if not isinstance(raw, list):
+        return []
+
+    valid_ids = BUILTIN_CHALLENGE_IDS | {
+        item["id"] for item in custom_challenges
+    }
+
+    result = []
+
+    for challenge_id in raw:
+        if (
+            isinstance(challenge_id, str)
+            and challenge_id in valid_ids
+            and challenge_id not in result
+        ):
+            result.append(challenge_id)
+
+    return result
+
+
 def normalize_settings(raw):
     """Return a complete, safe settings object."""
     saved = _raw_dict(raw)
@@ -49,10 +194,10 @@ def normalize_settings(raw):
 
     timezone_name = saved.get("reset_timezone")
 
-    if isinstance(timezone_name, str) and timezone_name in {
-        "UTC",
-        "America/New_York",
-    }:
+    if (
+        isinstance(timezone_name, str)
+        and timezone_name in {"UTC", "America/New_York"}
+    ):
         settings["reset_timezone"] = timezone_name
 
     for key, (minimum, maximum) in INTEGER_BOUNDS.items():
@@ -65,6 +210,18 @@ def normalize_settings(raw):
         ):
             settings[key] = value
 
+    custom_challenges = _normalize_custom_challenges(
+        saved.get("custom_challenges", [])
+    )
+
+    settings["custom_challenges"] = custom_challenges
+    settings["disabled_challenges"] = (
+        _normalize_disabled_challenges(
+            saved.get("disabled_challenges", []),
+            custom_challenges,
+        )
+    )
+
     return settings
 
 
@@ -74,7 +231,6 @@ def validate_settings(body, current):
         raise ValueError("Provide at least one setting to update.")
 
     allowed = set(DEFAULT_SETTINGS)
-
     unsupported = set(body) - allowed
 
     if unsupported:
@@ -93,7 +249,10 @@ def validate_settings(body, current):
     if "reset_timezone" in body:
         timezone_name = body["reset_timezone"]
 
-        if timezone_name not in {"UTC", "America/New_York"}:
+        if (
+            not isinstance(timezone_name, str)
+            or timezone_name not in {"UTC", "America/New_York"}
+        ):
             raise ValueError(
                 "Reset timezone must be UTC or America/New_York."
             )
@@ -117,6 +276,78 @@ def validate_settings(body, current):
             )
 
         updated[key] = value
+
+    if "custom_challenges" in body:
+        if not isinstance(body["custom_challenges"], list):
+            raise ValueError("custom_challenges must be a list.")
+
+        if len(body["custom_challenges"]) > MAX_CUSTOM_CHALLENGES:
+            raise ValueError(
+                f"You can create up to {MAX_CUSTOM_CHALLENGES} custom challenges."
+            )
+
+        normalized = _normalize_custom_challenges(
+            body["custom_challenges"]
+        )
+
+        if len(normalized) != len(body["custom_challenges"]):
+            raise ValueError(
+                "One or more custom challenges are invalid. "
+                "Check IDs, names, descriptions, metrics, goals, "
+                "categories, and icons."
+            )
+
+        updated["custom_challenges"] = normalized
+
+    if "disabled_challenges" in body:
+        if not isinstance(body["disabled_challenges"], list):
+            raise ValueError("disabled_challenges must be a list.")
+
+        custom = updated.get("custom_challenges", [])
+        valid_ids = BUILTIN_CHALLENGE_IDS | {
+            item["id"] for item in custom
+        }
+
+        disabled = body["disabled_challenges"]
+
+        if any(
+            not isinstance(challenge_id, str)
+            or challenge_id not in valid_ids
+            for challenge_id in disabled
+        ):
+            raise ValueError(
+                "The disabled challenge list contains an unknown challenge ID."
+            )
+
+        updated["disabled_challenges"] = list(dict.fromkeys(disabled))
+
+    custom_ids = {
+        item["id"]
+        for item in updated.get("custom_challenges", [])
+    }
+
+    valid_ids = BUILTIN_CHALLENGE_IDS | custom_ids
+
+    updated["disabled_challenges"] = [
+        challenge_id
+        for challenge_id in updated.get("disabled_challenges", [])
+        if challenge_id in valid_ids
+    ]
+
+    active_builtin_ids = (
+        BUILTIN_CHALLENGE_IDS
+        - set(updated.get("disabled_challenges", []))
+    )
+
+    active_custom_ids = (
+        custom_ids
+        - set(updated.get("disabled_challenges", []))
+    )
+
+    if not active_builtin_ids and not active_custom_ids:
+        raise ValueError(
+            "At least one challenge must remain enabled."
+        )
 
     return updated
 
