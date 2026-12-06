@@ -28,6 +28,8 @@ from cogs.economy._owner_settings import (
     get_owner_economy_settings,
 )
 
+from daily_challenge_tracking import record_daily_activity_success
+
 log = logging.getLogger(__name__)
 
 
@@ -471,6 +473,20 @@ class Earning(commands.Cog):
         if not result.get("ok"):
             return await ctx.send(
                 "Something went wrong while awarding your Credits."
+            )
+
+                try:
+            await record_daily_activity_success(
+                self.bot,
+                ctx.author.id,
+                action,
+            )
+        except Exception:
+            log.exception(
+                "Could not record Daily Challenge progress "
+                "for user %s, activity %s.",
+                ctx.author.id,
+                action,
             )
 
         await ctx.send(embed=make_embed(
