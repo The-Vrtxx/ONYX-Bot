@@ -1,6 +1,7 @@
 
 """ONYX earning activities, member drops, and scheduled care packages."""
 
+import logging
 import random
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -26,6 +27,8 @@ from cogs.economy._owner_settings import (
     get_activity_settings,
     get_owner_economy_settings,
 )
+
+log = logging.getLogger(__name__)
 
 
 ACTIVITIES = {
@@ -949,164 +952,184 @@ class Earning(commands.Cog):
 
     @tasks.loop(seconds=30)
     async def care_package_worker(self):
-        if self.bot.db.backend != "postgres":
-            return
+        """
+        Deliver scheduled care packages.
 
-        if not await economy_enabled(self.bot):
-            return
-
-        async with self.bot.db.pool.acquire() as conn:
-            settings = await conn.fetchrow("""
-                SELECT enabled, minimum, maximum
-                FROM onyx_economy_care_settings
-                WHERE id = 1
-            """)
-
-        if not settings or not settings["enabled"]:
-            return
-
-        minimum = int(settings["minimum"])
-        maximum = int(settings["maximum"])
-
-        if (
-            minimum < 1
-            or maximum < minimum
-            or maximum > MAX_CREDITS
-        ):
-            return
-
-        async with self.bot.db.pool.acquire() as conn:
-            async with conn.transaction():
-                due = await conn.fetchrow("""
-                    SELECT
-                        guild_id,
-                        channel_id,
-                        schedule_mode,
-                        interval_minutes,
-                        daily_times,
-                        timezone
-                    FROM onyx_economy_care_channels
-                    WHERE enabled = TRUE
-                      AND next_drop_at <= CURRENT_TIMESTAMP
-                    ORDER BY next_drop_at ASC
-                    FOR UPDATE SKIP LOCKED
-                    LIMIT 1
-                """)
-
-                if not due:
-                    return
-
-                try:
-                    next_drop = calculate_next_care_drop(
-                        due["schedule_mode"],
-                        due["interval_minutes"],
-                        due["daily_times"],
-                        due["timezone"],
-                    )
-
-                except (
-                    ValueError,
-                    TypeError,
-                    KeyError,
-                ):
-                    next_drop = (
-                        datetime.now(timezone.utc)
-                        + timedelta(minutes=60)
-                    )
-
-                await conn.execute("""
-                    UPDATE onyx_economy_care_channels
-                    SET next_drop_at = $1,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE guild_id = $2 AND channel_id = $3
-                """,
-                    next_drop,
-                    due["guild_id"],
-                    due["channel_id"],
-                )
-
-        guild = self.bot.get_guild(int(due["guild_id"]))
-
-        if not guild:
-            return
-
-        channel = guild.get_channel(int(due["channel_id"]))
-
-        if not channel:
-            return
-
-        amount = random.randint(minimum, maximum)
-        package_id = uuid.uuid4().hex
-
-        async with self.bot.db.pool.acquire() as conn:
-            await conn.execute("""
-                INSERT INTO onyx_economy_care_packages (
-                    package_id,
-                    guild_id,
-                    channel_id,
-                    amount,
-                    expires_at
-                ) VALUES (
-                    $1, $2, $3, $4,
-                    CURRENT_TIMESTAMP + INTERVAL '60 seconds'
-                )
-            """,
-                package_id,
-                guild.id,
-                channel.id,
-                amount,
-            )
-
-        embed = make_embed(
-            "🎁 ONYX CARE PACKAGE",
-            "ONYX has dropped a free Credits package!\n\n"
-            f"**Package value:** {money(amount)}\n"
-            "**Available for:** 60 seconds\n\n"
-            "The first eligible member to click the button receives the entire package.",
-        )
-
-        view = RewardClaimView(self, "care", package_id)
+        Errors are logged instead of stopping the worker.
+        Failed destinations are retried after one minute.
+        """
+        due = None
 
         try:
-            message = await channel.send(
-                embed=embed,
-                view=view,
-            )
+            if self.bot.db.backend != "postgres":
+                return
+
+            if not await economy_enabled(self.bot):
+                return
 
             async with self.bot.db.pool.acquire() as conn:
-                await conn.execute(
-                    """
-                    UPDATE onyx_economy_care_packages
-                    SET message_id = $1
-                    WHERE package_id = $2
-                    """,
-                    message.id,
-                    package_id,
+                settings = await conn.fetchrow("""
+                    SELECT enabled, minimum, maximum
+                    FROM onyx_economy_care_settings
+                    WHERE id = 1
+                """)
+
+            if not settings or not settings["enabled"]:
+                return
+
+            minimum = int(settings["minimum"])
+            maximum = int(settings["maximum"])
+
+            if minimum < 1 or maximum < minimum or maximum > MAX_CREDITS:
+                log.error(
+                    "Invalid care-package limits: minimum=%s maximum=%s",
+                    minimum, maximum
+                )
+                return
+
+            async with self.bot.db.pool.acquire() as conn:
+                async with conn.transaction():
+                    due = await conn.fetchrow("""
+                        SELECT guild_id, channel_id, schedule_mode,
+                               interval_minutes, daily_times, timezone
+                        FROM onyx_economy_care_channels
+                        WHERE enabled = TRUE
+                          AND next_drop_at <= CURRENT_TIMESTAMP
+                        ORDER BY next_drop_at ASC
+                        FOR UPDATE SKIP LOCKED
+                        LIMIT 1
+                    """)
+
+                    if not due:
+                        return
+
+                    try:
+                        next_drop = calculate_next_care_drop(
+                            due["schedule_mode"],
+                            due["interval_minutes"],
+                            due["daily_times"],
+                            due["timezone"],
+                        )
+                    except (ValueError, TypeError, KeyError):
+                        log.exception(
+                            "Invalid care-package schedule for guild=%s channel=%s",
+                            due["guild_id"], due["channel_id"]
+                        )
+                        next_drop = (
+                            datetime.now(timezone.utc)
+                            + timedelta(minutes=1)
+                        )
+
+                    await conn.execute("""
+                        UPDATE onyx_economy_care_channels
+                        SET next_drop_at = $1,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE guild_id = $2 AND channel_id = $3
+                    """, next_drop, due["guild_id"], due["channel_id"])
+
+            guild_id = int(due["guild_id"])
+            channel_id = int(due["channel_id"])
+
+            # Fetch destinations when they are missing from cache.
+            guild = self.bot.get_guild(guild_id)
+
+            if guild is None:
+                await self.bot.fetch_guild(guild_id)
+
+            channel = self.bot.get_channel(channel_id)
+
+            if channel is None:
+                channel = await self.bot.fetch_channel(channel_id)
+
+            if not hasattr(channel, "send"):
+                raise RuntimeError(
+                    f"Channel {channel_id} cannot receive messages."
                 )
 
-            self.bot.add_view(
-                view,
-                message_id=message.id,
-            )
+            amount = random.randint(minimum, maximum)
+            package_id = uuid.uuid4().hex
 
-        except discord.HTTPException:
             async with self.bot.db.pool.acquire() as conn:
                 await conn.execute("""
-                    UPDATE onyx_economy_care_packages
-                    SET status = 'cancelled'
-                    WHERE package_id = $1
-                      AND status = 'pending'
-                """, package_id)
+                    INSERT INTO onyx_economy_care_packages (
+                        package_id, guild_id, channel_id,
+                        amount, expires_at
+                    ) VALUES (
+                        $1, $2, $3, $4,
+                        CURRENT_TIMESTAMP + INTERVAL '60 seconds'
+                    )
+                """, package_id, guild_id, channel_id, amount)
 
-                await conn.execute("""
-                    UPDATE onyx_economy_care_channels
-                    SET next_drop_at =
-                        CURRENT_TIMESTAMP + INTERVAL '1 minute'
-                    WHERE guild_id = $1 AND channel_id = $2
-                """,
-                    guild.id,
-                    channel.id,
+            embed = make_embed(
+                "🎁 ONYX CARE PACKAGE",
+                "ONYX has dropped a free Credits package!\n\n"
+                f"**Package value:** {money(amount)}\n"
+                "**Available for:** 60 seconds\n\n"
+                "The first eligible member to click the button receives "
+                "the entire package.",
+            )
+
+            view = RewardClaimView(self, "care", package_id)
+
+            try:
+                message = await channel.send(embed=embed, view=view)
+
+                async with self.bot.db.pool.acquire() as conn:
+                    await conn.execute("""
+                        UPDATE onyx_economy_care_packages
+                        SET message_id = $1
+                        WHERE package_id = $2
+                    """, message.id, package_id)
+
+                self.bot.add_view(view, message_id=message.id)
+
+                log.info(
+                    "Care package sent: package=%s guild=%s channel=%s "
+                    "amount=%s message=%s",
+                    package_id, guild_id, channel_id, amount, message.id
                 )
+
+            except Exception:
+                log.exception(
+                    "Care-package delivery failed: guild=%s channel=%s",
+                    guild_id, channel_id
+                )
+
+                async with self.bot.db.pool.acquire() as conn:
+                    await conn.execute("""
+                        UPDATE onyx_economy_care_packages
+                        SET status = 'cancelled'
+                        WHERE package_id = $1 AND status = 'pending'
+                    """, package_id)
+
+                    await conn.execute("""
+                        UPDATE onyx_economy_care_channels
+                        SET next_drop_at =
+                            CURRENT_TIMESTAMP + INTERVAL '1 minute',
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE guild_id = $1 AND channel_id = $2
+                    """, guild_id, channel_id)
+
+        except Exception:
+            log.exception(
+                "Care-package worker tick failed. "
+                "The worker will continue running."
+            )
+
+            if due:
+                try:
+                    async with self.bot.db.pool.acquire() as conn:
+                        await conn.execute("""
+                            UPDATE onyx_economy_care_channels
+                            SET next_drop_at =
+                                CURRENT_TIMESTAMP + INTERVAL '1 minute',
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE guild_id = $1
+                              AND channel_id = $2
+                              AND enabled = TRUE
+                        """, int(due["guild_id"]), int(due["channel_id"]))
+                except Exception:
+                    log.exception("Could not schedule care-package retry.")
 
     @care_package_worker.before_loop
     async def before_care_package_worker(self):
