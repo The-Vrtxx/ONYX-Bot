@@ -65,6 +65,7 @@ class XPRewards(commands.Cog):
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+
         # Safely migrate older XP reward event tables.
         await self.bot.db.execute("""
             ALTER TABLE onyx_xp_reward_events
@@ -75,7 +76,7 @@ class XPRewards(commands.Cog):
             ALTER TABLE onyx_xp_reward_events
             ADD COLUMN IF NOT EXISTS awarded_amount INTEGER NOT NULL DEFAULT 0
         """)
-        
+
         if not self.voice_rewards.is_running():
             self.voice_rewards.start()
 
@@ -105,6 +106,32 @@ class XPRewards(commands.Cog):
             if settings.get("double_xp_enabled", False)
             else int(amount)
         )
+
+    async def record_daily_challenge_xp(self, user_id, amount):
+        """Record successfully committed XP toward Daily Challenges."""
+
+        amount = int(amount)
+
+        if amount <= 0:
+            return
+
+        try:
+            from daily_challenge_tracking import (
+                record_daily_xp_earned,
+            )
+
+            await record_daily_xp_earned(
+                self.bot,
+                int(user_id),
+                amount,
+            )
+
+        except Exception:
+            log.exception(
+                "Could not record Daily Challenge XP progress "
+                "for user %s.",
+                user_id,
+            )
 
     @staticmethod
     def build_award_result(
@@ -309,6 +336,17 @@ class XPRewards(commands.Cog):
                 return False
 
         # Transaction committed and XP lock released.
+        actual_awarded = (
+            int(new_row["lifetime_xp"])
+            - int(old_row["lifetime_xp"])
+        )
+
+        if actual_awarded > 0:
+            await self.record_daily_challenge_xp(
+                user_id,
+                actual_awarded,
+            )
+
         if gained_levels:
             await levels.sync_achievement_progress(user_id)
 
@@ -375,6 +413,8 @@ class XPRewards(commands.Cog):
 
         gained_levels = 0
         already_claimed = False
+        old_row = None
+        new_row = None
 
         # Claim receipt and XP award commit or roll back together.
         async with levels._xp_lock:
@@ -393,7 +433,7 @@ class XPRewards(commands.Cog):
                 if not inserted:
                     already_claimed = True
                 else:
-                    _, _, gained_levels = (
+                    old_row, new_row, gained_levels = (
                         await levels.add_xp_in_transaction(
                             tx,
                             user_id,
@@ -407,6 +447,20 @@ class XPRewards(commands.Cog):
             return await ctx.send(
                 f"You have already claimed your **{label} XP** "
                 "reward for this period."
+            )
+
+        actual_awarded = 0
+
+        if old_row is not None and new_row is not None:
+            actual_awarded = (
+                int(new_row["lifetime_xp"])
+                - int(old_row["lifetime_xp"])
+            )
+
+        if actual_awarded > 0:
+            await self.record_daily_challenge_xp(
+                user_id,
+                actual_awarded,
             )
 
         if gained_levels:
