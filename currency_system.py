@@ -5,7 +5,11 @@ Prestige Tokens remain in the existing onyx_prestige_wallet.
 ONYX Credits use a separate wallet and transaction ledger.
 """
 
+import logging
+
 MAX_CREDITS = 2_000_000_000
+
+log = logging.getLogger(__name__)
 
 
 async def ensure_currency_tables(pool):
@@ -225,6 +229,36 @@ async def grant_credits(
         reference_id,
         str(description)[:240]
     )
+
+    # Record successfully earned Credits toward Daily Challenges.
+    # A nested transaction protects the actual Credit grant if
+    # Daily Challenge tracking encounters a database error.
+    try:
+        async with conn.transaction():
+            from daily_challenge_tracking import (
+                get_daily_challenge_settings,
+                increment_daily_metric,
+            )
+
+            settings, challenge_date = (
+                await get_daily_challenge_settings(conn)
+            )
+
+            if settings["enabled"]:
+                await increment_daily_metric(
+                    conn,
+                    user_id,
+                    challenge_date,
+                    "credits_earned",
+                    amount,
+                )
+
+    except Exception:
+        log.exception(
+            "Could not record Daily Challenge Credits progress "
+            "for user %s.",
+            user_id,
+        )
 
     return {
         "ok": True,
