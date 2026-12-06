@@ -2,16 +2,27 @@
 """ONYX Daily Challenges engine and authenticated website API."""
 
 import hashlib
+import logging
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
 
+from currency_system import grant_credits
 from owner_daily_challenges_api import (
     DEFAULT_SETTINGS,
     ensure_daily_challenge_tables,
     normalize_settings,
 )
+
+log = logging.getLogger(__name__)
+
+# Match the ONYX global leveling progression.
+BASE_XP = 100
+LINEAR_XP = 50
+QUADRATIC_XP = 5
+MAX_LEVEL = 60
+MAX_MASTER_LEVEL = 1000
 
 
 CHALLENGE_POOL = {
@@ -266,6 +277,120 @@ async def ensure_daily_challenge_progress_tables(pool):
     """)
 
 
+async def ensure_global_level_tables(conn):
+    """Ensure the existing ONYX global XP tables exist."""
+
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS onyx_global_levels (
+            user_id BIGINT PRIMARY KEY,
+            xp BIGINT NOT NULL DEFAULT 0,
+            level INTEGER NOT NULL DEFAULT 0,
+            prestige INTEGER NOT NULL DEFAULT 0,
+            master_mode INTEGER NOT NULL DEFAULT 0,
+            master_level INTEGER NOT NULL DEFAULT 0,
+            lifetime_xp BIGINT NOT NULL DEFAULT 0,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS onyx_xp_award_events (
+            event_key TEXT PRIMARY KEY,
+            user_id BIGINT NOT NULL,
+            amount BIGINT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+
+# ---------------------------------------------------------------------------
+# XP REWARD HELPER
+# ---------------------------------------------------------------------------
+
+def xp_needed(level):
+    return max(
+        1,
+        int(BASE_XP + LINEAR_XP * level + QUADRATIC_XP * level * level),
+    )
+
+
+async def award_global_xp(conn, user_id, amount, event_key):
+    """Award global XP using the same progression rules as the bot."""
+
+    amount = int(amount)
+
+    if amount <= 0:
+        return 0
+
+    await ensure_global_level_tables(conn)
+
+    await conn.execute("""
+        INSERT INTO onyx_global_levels (user_id)
+        VALUES ($1)
+        ON CONFLICT (user_id) DO NOTHING
+    """, user_id)
+
+    inserted = await conn.fetchval("""
+        INSERT INTO onyx_xp_award_events (
+            event_key,
+            user_id,
+            amount
+        )
+        VALUES ($1, $2, $3)
+        ON CONFLICT (event_key) DO NOTHING
+        RETURNING event_key
+    """, event_key, user_id, amount)
+
+    if not inserted:
+        raise RuntimeError(
+            "The XP reward event already exists. "
+            "The challenge claim was not applied."
+        )
+
+    old = await conn.fetchrow("""
+        SELECT *
+        FROM onyx_global_levels
+        WHERE user_id = $1
+        FOR UPDATE
+    """, user_id)
+
+    xp = int(old["xp"]) + amount
+    level = int(old["level"])
+    master_level = int(old["master_level"])
+    master_mode = bool(old["master_mode"])
+
+    if not master_mode:
+        while level < MAX_LEVEL and xp >= xp_needed(level):
+            xp -= xp_needed(level)
+            level += 1
+
+        if level >= MAX_LEVEL:
+            xp = 0
+
+    else:
+        while (
+            master_level < MAX_MASTER_LEVEL
+            and xp >= xp_needed(master_level)
+        ):
+            xp -= xp_needed(master_level)
+            master_level += 1
+
+        if master_level >= MAX_MASTER_LEVEL:
+            xp = 0
+
+    await conn.execute("""
+        UPDATE onyx_global_levels
+        SET xp = $1,
+            level = $2,
+            master_level = $3,
+            lifetime_xp = lifetime_xp + $4,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = $5
+    """, xp, level, master_level, amount, user_id)
+
+    return amount
+
+
 # ---------------------------------------------------------------------------
 # BOT-SIDE PROGRESS RECORDER
 # ---------------------------------------------------------------------------
@@ -278,6 +403,7 @@ async def record_daily_challenge_progress(
     challenge_date=None,
 ):
     """Record progress after the corresponding activity succeeds."""
+
     user_id = int(user_id)
     metric = str(metric).strip()
     amount = int(amount)
@@ -336,11 +462,12 @@ async def record_daily_challenge_progress(
 
 
 # ---------------------------------------------------------------------------
-# MEMBER WEBSITE API
+# MEMBER DAILY CHALLENGE DATA
 # ---------------------------------------------------------------------------
 
 async def get_member_daily_challenges(request):
     """Return today's challenges for the authenticated member."""
+
     user_id = int(request["daily_challenge_user"])
     pool = request.app["db"]
 
@@ -446,6 +573,344 @@ async def get_member_daily_challenges(request):
     })
 
 
+# ---------------------------------------------------------------------------
+# CLAIM HELPERS
+# ---------------------------------------------------------------------------
+
+async def award_challenge_credits(
+    conn,
+    user_id,
+    amount,
+    reference_id,
+    description,
+):
+    """Award Credits through the existing ONYX wallet and ledger."""
+
+    amount = int(amount)
+
+    if amount <= 0:
+        return 0
+
+    result = await grant_credits(
+        conn,
+        user_id,
+        amount,
+        source="daily_challenge",
+        description=description,
+        reference_id=reference_id,
+    )
+
+    if not result.get("ok"):
+        raise RuntimeError(
+            "The ONYX Credit reward could not be applied."
+        )
+
+    return amount
+
+
+async def load_claim_settings(conn):
+    """Load and validate the current challenge configuration."""
+
+    await ensure_daily_challenge_tables(conn)
+    await ensure_daily_challenge_progress_tables(conn)
+
+    row = await conn.fetchrow("""
+        SELECT settings
+        FROM onyx_daily_challenge_settings
+        WHERE id = 1
+    """)
+
+    settings = normalize_settings(
+        row["settings"] if row else DEFAULT_SETTINGS
+    )
+
+    if not settings["enabled"]:
+        return None, None
+
+    challenge_date = get_challenge_date(settings)
+
+    return settings, challenge_date
+
+
+# ---------------------------------------------------------------------------
+# CLAIM ONE CHALLENGE
+# ---------------------------------------------------------------------------
+
+async def claim_daily_challenge(request):
+    """Verify and award one completed daily challenge."""
+
+    user_id = int(request["daily_challenge_user"])
+
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response(
+            {"error": "Invalid JSON request body."},
+            status=400,
+        )
+
+    if not isinstance(body, dict):
+        return web.json_response(
+            {"error": "Invalid request body."},
+            status=400,
+        )
+
+    challenge_id = body.get("challenge_id")
+
+    if not isinstance(challenge_id, str) or not challenge_id.strip():
+        return web.json_response(
+            {"error": "A valid challenge_id is required."},
+            status=400,
+        )
+
+    challenge_id = challenge_id.strip()
+    pool = request.app["db"]
+
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                settings, challenge_date = await load_claim_settings(conn)
+
+                if settings is None:
+                    return web.json_response({
+                        "error": "Daily Challenges are currently disabled."
+                    }, status=403)
+
+                challenges = get_daily_challenges(
+                    challenge_date,
+                    settings["challenges_per_day"],
+                )
+
+                challenge = next(
+                    (
+                        item for item in challenges
+                        if item["id"] == challenge_id
+                    ),
+                    None,
+                )
+
+                if challenge is None:
+                    return web.json_response(
+                        {"error": "That challenge is not active today."},
+                        status=404,
+                    )
+
+                progress = await conn.fetchval("""
+                    SELECT progress
+                    FROM onyx_daily_challenge_progress
+                    WHERE user_id = $1
+                      AND challenge_date = $2
+                      AND metric = $3
+                """, user_id, challenge_date, challenge["metric"])
+
+                current_progress = int(progress or 0)
+                goal = int(challenge["goal"])
+
+                if current_progress < goal:
+                    return web.json_response({
+                        "error": "You have not completed this challenge yet.",
+                        "progress": min(current_progress, goal),
+                        "goal": goal,
+                    }, status=409)
+
+                inserted = await conn.fetchval("""
+                    INSERT INTO onyx_daily_challenge_claims (
+                        user_id,
+                        challenge_date,
+                        challenge_id
+                    )
+                    VALUES ($1, $2, $3)
+                    ON CONFLICT (
+                        user_id,
+                        challenge_date,
+                        challenge_id
+                    ) DO NOTHING
+                    RETURNING challenge_id
+                """, user_id, challenge_date, challenge_id)
+
+                if not inserted:
+                    return web.json_response({
+                        "error": "You have already claimed this challenge."
+                    }, status=409)
+
+                xp_reward = int(settings["challenge_xp_reward"])
+                credit_reward = int(settings["challenge_credit_reward"])
+
+                reference = (
+                    f"challenge:{challenge_date.isoformat()}:{challenge_id}"
+                )
+
+                actual_xp = await award_global_xp(
+                    conn,
+                    user_id,
+                    xp_reward,
+                    f"daily-challenge:{user_id}:{reference}",
+                )
+
+                actual_credits = await award_challenge_credits(
+                    conn,
+                    user_id,
+                    credit_reward,
+                    reference,
+                    f"Daily Challenge reward: {challenge['title']}",
+                )
+
+                await conn.execute("""
+                    UPDATE onyx_daily_challenge_claims
+                    SET xp_awarded = $1,
+                        credits_awarded = $2
+                    WHERE user_id = $3
+                      AND challenge_date = $4
+                      AND challenge_id = $5
+                """,
+                    actual_xp,
+                    actual_credits,
+                    user_id,
+                    challenge_date,
+                    challenge_id,
+                )
+
+        return web.json_response({
+            "ok": True,
+            "message": "Daily Challenge reward claimed!",
+            "challenge_id": challenge_id,
+            "xp_awarded": actual_xp,
+            "credits_awarded": actual_credits,
+        })
+
+    except Exception:
+        log.exception(
+            "Daily Challenge claim failed | user=%s | challenge=%s",
+            user_id,
+            challenge_id,
+        )
+
+        return web.json_response(
+            {"error": "The reward could not be claimed. Please try again."},
+            status=500,
+        )
+
+
+# ---------------------------------------------------------------------------
+# CLAIM COMPLETION BONUS
+# ---------------------------------------------------------------------------
+
+async def claim_daily_completion_bonus(request):
+    """Verify all today's challenges and award the completion bonus."""
+
+    user_id = int(request["daily_challenge_user"])
+    pool = request.app["db"]
+
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                settings, challenge_date = await load_claim_settings(conn)
+
+                if settings is None:
+                    return web.json_response({
+                        "error": "Daily Challenges are currently disabled."
+                    }, status=403)
+
+                challenges = get_daily_challenges(
+                    challenge_date,
+                    settings["challenges_per_day"],
+                )
+
+                metrics = await conn.fetch("""
+                    SELECT metric, progress
+                    FROM onyx_daily_challenge_progress
+                    WHERE user_id = $1
+                      AND challenge_date = $2
+                """, user_id, challenge_date)
+
+                progress_by_metric = {
+                    row["metric"]: int(row["progress"])
+                    for row in metrics
+                }
+
+                incomplete = [
+                    challenge["id"]
+                    for challenge in challenges
+                    if progress_by_metric.get(
+                        challenge["metric"], 0
+                    ) < int(challenge["goal"])
+                ]
+
+                if incomplete:
+                    return web.json_response({
+                        "error": "Complete every daily challenge before claiming the bonus.",
+                        "incomplete_challenges": incomplete,
+                    }, status=409)
+
+                inserted = await conn.fetchval("""
+                    INSERT INTO onyx_daily_challenge_completion_claims (
+                        user_id,
+                        challenge_date
+                    )
+                    VALUES ($1, $2)
+                    ON CONFLICT (user_id, challenge_date)
+                    DO NOTHING
+                    RETURNING user_id
+                """, user_id, challenge_date)
+
+                if not inserted:
+                    return web.json_response({
+                        "error": "You have already claimed today's completion bonus."
+                    }, status=409)
+
+                xp_reward = int(settings["completion_bonus_xp"])
+                credit_reward = int(settings["completion_bonus_credits"])
+
+                reference = (
+                    f"completion:{challenge_date.isoformat()}"
+                )
+
+                actual_xp = await award_global_xp(
+                    conn,
+                    user_id,
+                    xp_reward,
+                    f"daily-challenge:{user_id}:{reference}",
+                )
+
+                actual_credits = await award_challenge_credits(
+                    conn,
+                    user_id,
+                    credit_reward,
+                    reference,
+                    "Daily Challenge completion bonus",
+                )
+
+                await conn.execute("""
+                    UPDATE onyx_daily_challenge_completion_claims
+                    SET xp_awarded = $1,
+                        credits_awarded = $2
+                    WHERE user_id = $3
+                      AND challenge_date = $4
+                """, actual_xp, actual_credits, user_id, challenge_date)
+
+        return web.json_response({
+            "ok": True,
+            "message": "Daily Challenge completion bonus claimed!",
+            "xp_awarded": actual_xp,
+            "credits_awarded": actual_credits,
+        })
+
+    except Exception:
+        log.exception(
+            "Daily Challenge completion claim failed | user=%s",
+            user_id,
+        )
+
+        return web.json_response(
+            {"error": "The completion bonus could not be claimed. Please try again."},
+            status=500,
+        )
+
+
+# ---------------------------------------------------------------------------
+# MEMBER WEBSITE ROUTES
+# ---------------------------------------------------------------------------
+
 def register_daily_challenge_routes(app, require_user):
     """Register authenticated member Daily Challenge routes."""
 
@@ -453,7 +918,25 @@ def register_daily_challenge_routes(app, require_user):
         request["daily_challenge_user"] = require_user(request)
         return await get_member_daily_challenges(request)
 
+    async def authenticated_claim(request):
+        request["daily_challenge_user"] = require_user(request)
+        return await claim_daily_challenge(request)
+
+    async def authenticated_completion_claim(request):
+        request["daily_challenge_user"] = require_user(request)
+        return await claim_daily_completion_bonus(request)
+
     app.router.add_get(
         "/api/daily-challenges/me",
         authenticated_daily_challenges,
+    )
+
+    app.router.add_post(
+        "/api/daily-challenges/claim",
+        authenticated_claim,
+    )
+
+    app.router.add_post(
+        "/api/daily-challenges/claim-completion",
+        authenticated_completion_claim,
     )
