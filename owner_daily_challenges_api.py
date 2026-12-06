@@ -59,6 +59,7 @@ DEFAULT_SETTINGS = {
     "completion_bonus_credits": 500,
     "disabled_challenges": [],
     "custom_challenges": [],
+    "challenge_overrides": {},
 }
 
 INTEGER_BOUNDS = {
@@ -162,6 +163,136 @@ def _normalize_custom_challenges(raw):
     return result
 
 
+def _normalize_challenge_overrides(raw):
+    """Return safe edits for existing built-in challenges."""
+    if not isinstance(raw, dict):
+        return {}
+
+    allowed_fields = {
+        "title",
+        "description",
+        "goal",
+        "category",
+        "icon",
+    }
+
+    result = {}
+
+    for challenge_id, overrides in raw.items():
+        if (
+            not isinstance(challenge_id, str)
+            or challenge_id not in BUILTIN_CHALLENGE_IDS
+            or not isinstance(overrides, dict)
+        ):
+            continue
+
+        cleaned = {}
+
+        for field, value in overrides.items():
+            if field not in allowed_fields:
+                continue
+
+            if field == "title":
+                if (
+                    isinstance(value, str)
+                    and value.strip()
+                    and len(value.strip()) <= 60
+                ):
+                    cleaned[field] = value.strip()
+
+            elif field == "description":
+                if (
+                    isinstance(value, str)
+                    and value.strip()
+                    and len(value.strip()) <= 180
+                ):
+                    cleaned[field] = value.strip()
+
+            elif field == "goal":
+                if (
+                    isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and 1 <= value <= MAX_CHALLENGE_GOAL
+                ):
+                    cleaned[field] = value
+
+            elif field == "category":
+                if (
+                    isinstance(value, str)
+                    and value.strip()
+                    and len(value.strip()) <= 30
+                ):
+                    cleaned[field] = value.strip()
+
+            elif field == "icon":
+                if (
+                    isinstance(value, str)
+                    and value.strip()
+                    and len(value) <= 16
+                ):
+                    cleaned[field] = value.strip()
+
+        if cleaned:
+            result[challenge_id] = cleaned
+
+    return result
+
+
+def _validate_challenge_overrides(raw):
+    """Reject invalid owner edits instead of silently discarding them."""
+    if not isinstance(raw, dict):
+        raise ValueError("challenge_overrides must be an object.")
+
+    allowed_fields = {
+        "title",
+        "description",
+        "goal",
+        "category",
+        "icon",
+    }
+
+    for challenge_id, overrides in raw.items():
+        if (
+            not isinstance(challenge_id, str)
+            or challenge_id not in BUILTIN_CHALLENGE_IDS
+        ):
+            raise ValueError(
+                f"Unknown built-in challenge ID: {challenge_id}"
+            )
+
+        if not isinstance(overrides, dict):
+            raise ValueError(
+                f"Overrides for {challenge_id} must be an object."
+            )
+
+        unsupported = set(overrides) - allowed_fields
+
+        if unsupported:
+            raise ValueError(
+                f"Unsupported fields for {challenge_id}: "
+                + ", ".join(sorted(unsupported))
+            )
+
+        normalized = _normalize_challenge_overrides({
+            challenge_id: overrides
+        })
+
+        if overrides and challenge_id not in normalized:
+            raise ValueError(
+                f"Invalid overrides for challenge {challenge_id}."
+            )
+
+        if (
+            challenge_id in normalized
+            and len(normalized[challenge_id]) != len(overrides)
+        ):
+            raise ValueError(
+                f"One or more override values are invalid for {challenge_id}."
+            )
+
+    return _normalize_challenge_overrides(raw)
+
+
 def _normalize_disabled_challenges(raw, custom_challenges):
     """Keep disabled IDs limited to known challenges."""
     if not isinstance(raw, list):
@@ -219,6 +350,11 @@ def normalize_settings(raw):
         _normalize_disabled_challenges(
             saved.get("disabled_challenges", []),
             custom_challenges,
+        )
+    )
+    settings["challenge_overrides"] = (
+        _normalize_challenge_overrides(
+            saved.get("challenge_overrides", {})
         )
     )
 
@@ -298,6 +434,13 @@ def validate_settings(body, current):
             )
 
         updated["custom_challenges"] = normalized
+
+    if "challenge_overrides" in body:
+        updated["challenge_overrides"] = (
+            _validate_challenge_overrides(
+                body["challenge_overrides"]
+            )
+        )
 
     if "disabled_challenges" in body:
         if not isinstance(body["disabled_challenges"], list):
