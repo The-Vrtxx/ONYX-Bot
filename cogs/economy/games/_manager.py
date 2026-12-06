@@ -200,6 +200,22 @@ class ArcadeManager:
         if not recorded:
             return None
 
+        try:
+            from daily_challenge_tracking import (
+                record_daily_arcade_result,
+            )
+
+            await record_daily_arcade_result(
+                self.bot,
+                game_view.user_id,
+                outcome,
+            )
+
+        except Exception:
+            log.exception(
+                "Could not record Daily Challenge arcade progress."
+            )
+
         xp_result = None
 
         try:
