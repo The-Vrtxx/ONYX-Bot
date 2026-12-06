@@ -11,6 +11,7 @@ from aiohttp import web
 from currency_system import grant_credits
 from owner_daily_challenges_api import (
     DEFAULT_SETTINGS,
+    VALID_METRICS,
     ensure_daily_challenge_tables,
     normalize_settings,
 )
@@ -206,23 +207,46 @@ def get_challenge_date(settings, now=None):
     return current.astimezone(tz).date()
 
 
-def get_daily_challenges(challenge_date, count):
-    """Choose the same deterministic daily challenge set for everyone."""
+def get_daily_challenges(challenge_date, count, settings=None):
+    """Build today's deterministic rotation from owner-enabled challenges."""
+    settings = settings or DEFAULT_SETTINGS
+
+    disabled_ids = set(
+        settings.get("disabled_challenges", [])
+    )
+
+    available = []
+
+    for challenge_id, definition in CHALLENGE_POOL.items():
+        if challenge_id in disabled_ids:
+            continue
+
+        available.append({
+            "id": challenge_id,
+            **definition,
+        })
+
+    for challenge in settings.get("custom_challenges", []):
+        if challenge["id"] in disabled_ids:
+            continue
+
+        available.append(dict(challenge))
+
+    if not available:
+        return []
+
     date_key = challenge_date.isoformat()
 
     ranked = sorted(
-        CHALLENGE_POOL.items(),
+        available,
         key=lambda item: hashlib.sha256(
-            f"onyx-daily-challenges:{date_key}:{item[0]}".encode()
+            f"onyx-daily-challenges:{date_key}:{item['id']}".encode()
         ).hexdigest(),
     )
 
     selected = ranked[:max(1, min(int(count), len(ranked)))]
 
-    return [
-        {"id": challenge_id, **definition}
-        for challenge_id, definition in selected
-    ]
+    return selected
 
 
 # ---------------------------------------------------------------------------
@@ -414,10 +438,7 @@ async def record_daily_challenge_progress(
     if amount <= 0:
         return False
 
-    allowed_metrics = {
-        definition["metric"]
-        for definition in CHALLENGE_POOL.values()
-    }
+    allowed_metrics = VALID_METRICS
 
     if metric not in allowed_metrics:
         raise ValueError(
@@ -498,6 +519,7 @@ async def get_member_daily_challenges(request):
         challenges = get_daily_challenges(
             challenge_date,
             settings["challenges_per_day"],
+            settings,
         )
 
         metrics = await conn.fetch("""
