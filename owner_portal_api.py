@@ -18,6 +18,7 @@ from owner_care_packages_api import register_care_package_routes
 from owner_economy_settings_api import register_economy_settings_routes
 from owner_seasonal_api import register_seasonal_routes
 from owner_reset_api import register_reset_routes
+from owner_daily_challenges_api import register_daily_challenge_owner_routes
 
 
 ASSET_CATEGORIES = {
@@ -1261,3 +1262,5 @@ def register_owner_routes(app, require_user, bot_owner_id):
     register_economy_settings_routes(app, require_user, bot_owner_id)
     # Owner Seasonal Shop section management
     register_seasonal_routes(app, require_owner)
+    # Owner Daily Challenges management
+    register_daily_challenge_owner_routes(app, require_user, bot_owner_id)
