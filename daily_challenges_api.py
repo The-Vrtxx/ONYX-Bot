@@ -1,16 +1,7 @@
 
-"""ONYX Daily Challenges engine and authenticated website API.
-
-Daily challenge definitions and progress are stored in PostgreSQL.
-The bot records activity through record_daily_challenge_progress().
-The website reads the signed-in member's challenges through the API.
-
-Reward claiming is registered separately after the bot-side XP reward
-integration is in place.
-"""
+"""ONYX Daily Challenges engine and authenticated website API."""
 
 import hashlib
-import logging
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -22,12 +13,6 @@ from owner_daily_challenges_api import (
     normalize_settings,
 )
 
-log = logging.getLogger(__name__)
-
-
-# ---------------------------------------------------------------------------
-# CHALLENGE DEFINITIONS
-# ---------------------------------------------------------------------------
 
 CHALLENGE_POOL = {
     "use_commands_10": {
@@ -194,11 +179,11 @@ CHALLENGE_POOL = {
 
 
 # ---------------------------------------------------------------------------
-# TIMEZONE AND DAILY ROTATION
+# DATE AND ROTATION
 # ---------------------------------------------------------------------------
 
 def get_challenge_date(settings, now=None):
-    """Return today's challenge date in the configured reset timezone."""
+    """Return the current date in the configured reset timezone."""
     timezone_name = settings.get("reset_timezone", "UTC")
     tz = ZoneInfo(timezone_name)
 
@@ -211,11 +196,7 @@ def get_challenge_date(settings, now=None):
 
 
 def get_daily_challenges(challenge_date, count):
-    """Choose a stable, date-specific selection from the challenge pool.
-
-    Every member receives the same daily challenge selection. The order
-    changes deterministically each date without requiring a scheduled job.
-    """
+    """Choose the same deterministic daily challenge set for everyone."""
     date_key = challenge_date.isoformat()
 
     ranked = sorted(
@@ -228,10 +209,7 @@ def get_daily_challenges(challenge_date, count):
     selected = ranked[:max(1, min(int(count), len(ranked)))]
 
     return [
-        {
-            "id": challenge_id,
-            **definition,
-        }
+        {"id": challenge_id, **definition}
         for challenge_id, definition in selected
     ]
 
@@ -241,7 +219,8 @@ def get_daily_challenges(challenge_date, count):
 # ---------------------------------------------------------------------------
 
 async def ensure_daily_challenge_progress_tables(pool):
-    """Create progress storage without modifying existing ONYX data."""
+    """Create progress and claim storage without deleting existing data."""
+
     await pool.execute("""
         CREATE TABLE IF NOT EXISTS onyx_daily_challenge_progress (
             user_id BIGINT NOT NULL,
@@ -259,6 +238,33 @@ async def ensure_daily_challenge_progress_tables(pool):
         ON onyx_daily_challenge_progress(challenge_date, user_id)
     """)
 
+    await pool.execute("""
+        CREATE TABLE IF NOT EXISTS onyx_daily_challenge_claims (
+            user_id BIGINT NOT NULL,
+            challenge_date DATE NOT NULL,
+            challenge_id TEXT NOT NULL,
+            xp_awarded BIGINT NOT NULL DEFAULT 0,
+            credits_awarded BIGINT NOT NULL DEFAULT 0,
+            claimed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, challenge_date, challenge_id),
+            CHECK (xp_awarded >= 0),
+            CHECK (credits_awarded >= 0)
+        )
+    """)
+
+    await pool.execute("""
+        CREATE TABLE IF NOT EXISTS onyx_daily_challenge_completion_claims (
+            user_id BIGINT NOT NULL,
+            challenge_date DATE NOT NULL,
+            xp_awarded BIGINT NOT NULL DEFAULT 0,
+            credits_awarded BIGINT NOT NULL DEFAULT 0,
+            claimed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, challenge_date),
+            CHECK (xp_awarded >= 0),
+            CHECK (credits_awarded >= 0)
+        )
+    """)
+
 
 # ---------------------------------------------------------------------------
 # BOT-SIDE PROGRESS RECORDER
@@ -271,14 +277,7 @@ async def record_daily_challenge_progress(
     amount=1,
     challenge_date=None,
 ):
-    """Add progress for one member and one supported activity metric.
-
-    Call this only after the associated activity has actually succeeded.
-    For example, record fish_success after a successful fishing result,
-    not merely when the fishing command is attempted.
-
-    Supported metrics are taken from CHALLENGE_POOL.
-    """
+    """Record progress after the corresponding activity succeeds."""
     user_id = int(user_id)
     metric = str(metric).strip()
     amount = int(amount)
@@ -295,26 +294,27 @@ async def record_daily_challenge_progress(
     }
 
     if metric not in allowed_metrics:
-        raise ValueError(f"Unsupported daily challenge metric: {metric}")
+        raise ValueError(
+            f"Unsupported daily challenge metric: {metric}"
+        )
 
-    if challenge_date is None:
-        async with pool.acquire() as conn:
-            await ensure_daily_challenge_tables(conn)
-            await ensure_daily_challenge_progress_tables(conn)
+    async with pool.acquire() as conn:
+        await ensure_daily_challenge_tables(conn)
+        await ensure_daily_challenge_progress_tables(conn)
 
+        if challenge_date is None:
             settings_row = await conn.fetchrow("""
                 SELECT settings
                 FROM onyx_daily_challenge_settings
                 WHERE id = 1
             """)
 
-        settings = normalize_settings(
-            settings_row["settings"] if settings_row else DEFAULT_SETTINGS
-        )
-        challenge_date = get_challenge_date(settings)
+            settings = normalize_settings(
+                settings_row["settings"]
+                if settings_row else DEFAULT_SETTINGS
+            )
 
-    async with pool.acquire() as conn:
-        await ensure_daily_challenge_progress_tables(conn)
+            challenge_date = get_challenge_date(settings)
 
         await conn.execute("""
             INSERT INTO onyx_daily_challenge_progress (
@@ -326,7 +326,8 @@ async def record_daily_challenge_progress(
             VALUES ($1, $2, $3, $4)
             ON CONFLICT (user_id, challenge_date, metric)
             DO UPDATE SET
-                progress = onyx_daily_challenge_progress.progress
+                progress =
+                    onyx_daily_challenge_progress.progress
                     + EXCLUDED.progress,
                 updated_at = CURRENT_TIMESTAMP
         """, user_id, challenge_date, metric, amount)
@@ -339,13 +340,13 @@ async def record_daily_challenge_progress(
 # ---------------------------------------------------------------------------
 
 async def get_member_daily_challenges(request):
-    """Return today's challenges and progress for the signed-in member."""
+    """Return today's challenges for the authenticated member."""
     user_id = int(request["daily_challenge_user"])
     pool = request.app["db"]
 
     async with pool.acquire() as conn:
         await ensure_daily_challenge_tables(conn)
-        await ensure_daily_challenge_progress_tables(pool)
+        await ensure_daily_challenge_progress_tables(conn)
 
         settings_row = await conn.fetchrow("""
             SELECT settings
@@ -354,7 +355,8 @@ async def get_member_daily_challenges(request):
         """)
 
         settings = normalize_settings(
-            settings_row["settings"] if settings_row else DEFAULT_SETTINGS
+            settings_row["settings"]
+            if settings_row else DEFAULT_SETTINGS
         )
 
         if not settings["enabled"]:
@@ -365,6 +367,7 @@ async def get_member_daily_challenges(request):
             })
 
         challenge_date = get_challenge_date(settings)
+
         challenges = get_daily_challenges(
             challenge_date,
             settings["challenges_per_day"],
@@ -384,6 +387,13 @@ async def get_member_daily_challenges(request):
               AND challenge_date = $2
         """, user_id, challenge_date)
 
+        completion_claim = await conn.fetchrow("""
+            SELECT claimed_at
+            FROM onyx_daily_challenge_completion_claims
+            WHERE user_id = $1
+              AND challenge_date = $2
+        """, user_id, challenge_date)
+
     progress_by_metric = {
         row["metric"]: int(row["progress"])
         for row in metrics
@@ -397,22 +407,36 @@ async def get_member_daily_challenges(request):
     response_challenges = []
 
     for challenge in challenges:
-        current = progress_by_metric.get(challenge["metric"], 0)
+        current = progress_by_metric.get(
+            challenge["metric"], 0
+        )
         goal = int(challenge["goal"])
 
         response_challenges.append({
             **challenge,
             "progress": min(current, goal),
-            "goal": goal,
             "completed": current >= goal,
             "claimed": challenge["id"] in claimed_ids,
         })
+
+    all_completed = all(
+        challenge["completed"]
+        for challenge in response_challenges
+    )
+
+    all_claimed = all(
+        challenge["id"] in claimed_ids
+        for challenge in response_challenges
+    )
 
     return web.json_response({
         "enabled": True,
         "date": challenge_date.isoformat(),
         "timezone": settings["reset_timezone"],
         "challenges": response_challenges,
+        "all_completed": all_completed,
+        "all_claimed": all_claimed,
+        "completion_bonus_claimed": completion_claim is not None,
         "rewards": {
             "xp_per_challenge": settings["challenge_xp_reward"],
             "credits_per_challenge": settings["challenge_credit_reward"],
@@ -423,7 +447,7 @@ async def get_member_daily_challenges(request):
 
 
 def register_daily_challenge_routes(app, require_user):
-    """Register the authenticated member Daily Challenges endpoint."""
+    """Register authenticated member Daily Challenge routes."""
 
     async def authenticated_daily_challenges(request):
         request["daily_challenge_user"] = require_user(request)
