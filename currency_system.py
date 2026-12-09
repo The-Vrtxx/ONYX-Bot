@@ -7,7 +7,7 @@ ONYX Credits use a separate wallet and transaction ledger.
 
 import logging
 
-MAX_CREDITS = 2_000_000_000
+MAX_CREDITS = 9_000_000_000_000_000
 
 log = logging.getLogger(__name__)
 
