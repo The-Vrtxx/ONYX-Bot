@@ -173,11 +173,13 @@ class GiveawayPreviewView(discord.ui.View):
         channel,
         prize,
         winner_count,
-        duration
+        duration,
+        guild_id
     ):
         super().__init__(timeout=300)
         self.bot = bot
         self.author_id = author_id
+        self.guild_id = guild_id
         self.channel = channel
         self.prize = prize
         self.winner_count = winner_count
@@ -210,12 +212,6 @@ class GiveawayPreviewView(discord.ui.View):
                 ephemeral=True
             )
 
-        if not interaction.user.guild_permissions.manage_guild:
-            return await interaction.response.send_message(
-                "You need Manage Server permission to start a giveaway.",
-                ephemeral=True
-            )
-
         self.finished = True
 
         for item in self.children:
@@ -243,7 +239,7 @@ class GiveawayPreviewView(discord.ui.View):
                 "winner_count, ends_at, ended) "
                 "VALUES (?,?,?,?,?,?,?,0)",
                 (
-                    interaction.guild_id,
+                    self.guild_id,
                     self.channel.id,
                     message.id,
                     self.author_id,
@@ -314,16 +310,17 @@ class GiveawayModal(discord.ui.Modal, title="Create an ONYX Giveaway"):
         max_length=150
     )
 
-    def __init__(self, bot, channel, author_id):
+    def __init__(self, bot, channel, author_id, guild_id):
         super().__init__()
         self.bot = bot
         self.channel = channel
         self.author_id = author_id
+        self.guild_id = guild_id
 
     async def on_submit(self, interaction: discord.Interaction):
-        if not interaction.user.guild_permissions.manage_guild:
+        if interaction.user.id != self.author_id:
             return await interaction.response.send_message(
-                "You need Manage Server permission to create giveaways.",
+                "Only the person who started this giveaway setup can use it.",
                 ephemeral=True
             )
 
@@ -394,7 +391,8 @@ class GiveawayModal(discord.ui.Modal, title="Create an ONYX Giveaway"):
             self.channel,
             prize,
             winners,
-            seconds
+            seconds,
+            self.guild_id
         )
 
         await interaction.response.send_message(
@@ -405,10 +403,21 @@ class GiveawayModal(discord.ui.Modal, title="Create an ONYX Giveaway"):
 
 
 class GiveawayCreatorView(discord.ui.View):
-    def __init__(self, bot, channel):
+    def __init__(self, bot, channel, guild_id, author_id):
         super().__init__(timeout=300)
         self.bot = bot
         self.channel = channel
+        self.guild_id = guild_id
+        self.author_id = author_id
+
+    async def interaction_check(self, interaction: discord.Interaction):
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Only the person who started this giveaway setup can use it.",
+                ephemeral=True
+            )
+            return False
+        return True
 
     @discord.ui.button(
         label="Create Giveaway",
@@ -420,17 +429,12 @@ class GiveawayCreatorView(discord.ui.View):
         interaction: discord.Interaction,
         button: discord.ui.Button
     ):
-        if not interaction.user.guild_permissions.manage_guild:
-            return await interaction.response.send_message(
-                "You need Manage Server permission to create giveaways.",
-                ephemeral=True
-            )
-
         await interaction.response.send_modal(
             GiveawayModal(
                 self.bot,
                 self.channel,
-                interaction.user.id
+                self.author_id,
+                self.guild_id
             )
         )
 
@@ -502,11 +506,37 @@ class Giveaways(commands.Cog):
 
         embed.set_footer(text="ONYX Community • Giveaways")
 
-        await ctx.send(
-            embed=embed,
-            view=GiveawayCreatorView(self.bot, ctx.channel),
-            allowed_mentions=discord.AllowedMentions.none()
+        view = GiveawayCreatorView(
+            self.bot,
+            ctx.channel,
+            ctx.guild.id,
+            ctx.author.id
         )
+
+        try:
+            await ctx.author.send(
+                embed=embed,
+                view=view,
+                allowed_mentions=discord.AllowedMentions.none()
+            )
+        except discord.Forbidden:
+            return await ctx.reply(
+                "I couldn't DM you the giveaway creator. Enable direct "
+                "messages from server members, then run `,giveaway` again.",
+                mention_author=False
+            )
+        except discord.HTTPException:
+            return await ctx.reply(
+                "I couldn't open the private giveaway creator right now. "
+                "Please try again in a moment.",
+                mention_author=False
+            )
+
+        try:
+            await ctx.message.delete()
+        except (discord.Forbidden, discord.HTTPException):
+            # The private setup was delivered; the bot may lack Manage Messages.
+            pass
 
     @commands.command(
         name="reroll",
