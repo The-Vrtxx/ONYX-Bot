@@ -15,14 +15,13 @@ ACCENT = discord.Color.from_rgb(35, 190, 170)
 
 
 def parse_duration(value: str) -> int:
-    """Parse durations such as 30m, 2h, 1d, or 1d2h30m."""
     value = value.strip().lower().replace(" ", "")
     matches = list(re.finditer(r"(\d+)([smhd])", value))
+
     if not matches:
         raise ValueError("Use a duration such as `30m`, `2h`, or `1d`.")
 
-    rebuilt = "".join(match.group(0) for match in matches)
-    if rebuilt != value:
+    if "".join(match.group(0) for match in matches) != value:
         raise ValueError("Use a duration such as `30m`, `2h`, or `1d`.")
 
     multipliers = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -46,22 +45,39 @@ def giveaway_embed(
     ends_at,
     entries=0,
     ended=False,
-    winners=None
+    winners=None,
+    description=None
 ):
+    body = f"## {prize}"
+
+    if description:
+        body += f"\n\n{description}"
+
     embed = discord.Embed(
-        title="🎉 ONYX GIVEAWAY",
-        description=f"**Prize**\n{prize}",
+        title="🎉 GIVEAWAY",
+        description=body,
         color=ACCENT if ended else COLOR,
         timestamp=datetime.fromtimestamp(ends_at, tz=timezone.utc)
     )
 
-    embed.add_field(name="🏆 Winners", value=str(winner_count), inline=True)
-    embed.add_field(name="👥 Entries", value=f"{entries:,}", inline=True)
+    embed.add_field(
+        name="🏆 Winners",
+        value=str(winner_count),
+        inline=True
+    )
+
+    embed.add_field(
+        name="👥 Entries",
+        value=f"{entries:,}",
+        inline=True
+    )
+
     embed.add_field(
         name="⏰ Ends",
         value=f"<t:{ends_at}:R>" if not ended else "Giveaway ended",
         inline=True
     )
+
     embed.add_field(
         name="Hosted by",
         value=f"<@{host_id}>",
@@ -92,8 +108,6 @@ def giveaway_embed(
 
 
 class GiveawayEntryView(discord.ui.View):
-    """Persistent entry button for active giveaways."""
-
     def __init__(self, bot):
         super().__init__(timeout=None)
         self.bot = bot
@@ -116,7 +130,8 @@ class GiveawayEntryView(discord.ui.View):
             )
 
         row = await self.bot.db.fetchone(
-            "SELECT guild_id, prize, winner_count, host_id, ends_at, ended "
+            "SELECT guild_id, prize, description, winner_count, "
+            "host_id, ends_at, ended "
             "FROM onyx_giveaways WHERE message_id=? AND guild_id=?",
             (interaction.message.id, interaction.guild_id)
         )
@@ -151,7 +166,8 @@ class GiveawayEntryView(discord.ui.View):
             row["winner_count"],
             row["host_id"],
             row["ends_at"],
-            count
+            count,
+            description=row["description"]
         )
 
         try:
@@ -174,7 +190,8 @@ class GiveawayPreviewView(discord.ui.View):
         prize,
         winner_count,
         duration,
-        guild_id
+        guild_id,
+        description
     ):
         super().__init__(timeout=300)
         self.bot = bot
@@ -184,6 +201,7 @@ class GiveawayPreviewView(discord.ui.View):
         self.prize = prize
         self.winner_count = winner_count
         self.duration = duration
+        self.description = description
         self.finished = False
 
     async def interaction_check(self, interaction: discord.Interaction):
@@ -224,7 +242,8 @@ class GiveawayPreviewView(discord.ui.View):
             self.winner_count,
             self.author_id,
             ends_at,
-            0
+            0,
+            description=self.description
         )
 
         try:
@@ -236,14 +255,15 @@ class GiveawayPreviewView(discord.ui.View):
             await self.bot.db.execute(
                 "INSERT INTO onyx_giveaways "
                 "(guild_id, channel_id, message_id, host_id, prize, "
-                "winner_count, ends_at, ended) "
-                "VALUES (?,?,?,?,?,?,?,0)",
+                "description, winner_count, ends_at, ended) "
+                "VALUES (?,?,?,?,?,?,?,?,0)",
                 (
                     self.guild_id,
                     self.channel.id,
                     message.id,
                     self.author_id,
                     self.prize,
+                    self.description,
                     self.winner_count,
                     ends_at
                 )
@@ -294,7 +314,7 @@ class GiveawayPreviewView(discord.ui.View):
 class GiveawayModal(discord.ui.Modal, title="Create an ONYX Giveaway"):
     duration = discord.ui.TextInput(
         label="Time limit",
-        placeholder="Examples: 30m, 2h, 1d, 1d2h",
+        placeholder="Examples: 30m, 2h, 1d",
         max_length=30
     )
 
@@ -305,9 +325,17 @@ class GiveawayModal(discord.ui.Modal, title="Create an ONYX Giveaway"):
     )
 
     prize = discord.ui.TextInput(
-        label="What's being given away?",
+        label="Prize",
         placeholder="Example: Discord Nitro",
         max_length=150
+    )
+
+    description = discord.ui.TextInput(
+        label="Description (optional)",
+        placeholder="Add details, rules, or instructions...",
+        style=discord.TextStyle.paragraph,
+        required=False,
+        max_length=500
     )
 
     def __init__(self, bot, channel, author_id, guild_id):
@@ -345,6 +373,7 @@ class GiveawayModal(discord.ui.Modal, title="Create an ONYX Giveaway"):
             )
 
         prize = str(self.prize.value).strip()
+        description = str(self.description.value or "").strip()
 
         if not prize:
             return await interaction.response.send_message(
@@ -354,36 +383,42 @@ class GiveawayModal(discord.ui.Modal, title="Create an ONYX Giveaway"):
 
         ends_at = int(time.time()) + seconds
 
+        preview_text = f"## {prize}"
+
+        if description:
+            preview_text += f"\n\n{description}"
+
         embed = discord.Embed(
-            title="✨ Giveaway Preview",
-            description=f"**Prize**\n{prize}",
+            title="✨ GIVEAWAY PREVIEW",
+            description=preview_text,
             color=COLOR
         )
 
         embed.add_field(
-            name="🏆 Winners",
-            value=str(winners),
+            name="WINNERS",
+            value=f"🏆 {winners}",
             inline=True
         )
+
         embed.add_field(
-            name="⏳ Duration",
-            value=str(self.duration.value),
+            name="DURATION",
+            value=f"⏳ {self.duration.value}",
             inline=True
         )
+
         embed.add_field(
-            name="📍 Channel",
-            value=self.channel.mention,
+            name="CHANNEL",
+            value=f"📍 {self.channel.mention}",
             inline=True
         )
+
         embed.add_field(
-            name="Ends",
-            value=f"<t:{ends_at}:F> (<t:{ends_at}:R>)",
+            name="ENDS",
+            value=f"<t:{ends_at}:F>\n<t:{ends_at}:R>",
             inline=False
         )
 
-        embed.set_footer(
-            text="Review the details, then start or cancel the giveaway."
-        )
+        embed.set_footer(text="Check everything before publishing.")
 
         view = GiveawayPreviewView(
             self.bot,
@@ -392,7 +427,8 @@ class GiveawayModal(discord.ui.Modal, title="Create an ONYX Giveaway"):
             prize,
             winners,
             seconds,
-            self.guild_id
+            self.guild_id,
+            description
         )
 
         await interaction.response.send_message(
@@ -417,6 +453,7 @@ class GiveawayCreatorView(discord.ui.View):
                 ephemeral=True
             )
             return False
+
         return True
 
     @discord.ui.button(
@@ -440,8 +477,6 @@ class GiveawayCreatorView(discord.ui.View):
 
 
 class Giveaways(commands.Cog):
-    """Interactive giveaway creation and automatic winner selection."""
-
     def __init__(self, bot):
         self.bot = bot
         self.entry_view = GiveawayEntryView(bot)
@@ -454,6 +489,11 @@ class Giveaways(commands.Cog):
             "message_id BIGINT PRIMARY KEY, host_id BIGINT NOT NULL, "
             "prize TEXT NOT NULL, winner_count INTEGER NOT NULL, "
             "ends_at BIGINT NOT NULL, ended INTEGER NOT NULL DEFAULT 0)"
+        )
+
+        await self.bot.db.execute(
+            "ALTER TABLE onyx_giveaways ADD COLUMN IF NOT EXISTS "
+            "description TEXT NOT NULL DEFAULT ''"
         )
 
         await self.bot.db.execute(
@@ -488,8 +528,8 @@ class Giveaways(commands.Cog):
             description=(
                 "Ready to give something away?\n\n"
                 "Press **Create Giveaway** to configure your prize, "
-                "duration, and number of winners. ONYX will show you a "
-                "preview before anything goes live."
+                "description, duration, and number of winners. "
+                "ONYX will show you a preview before anything goes live."
             ),
             color=COLOR
         )
@@ -535,7 +575,6 @@ class Giveaways(commands.Cog):
         try:
             await ctx.message.delete()
         except (discord.Forbidden, discord.HTTPException):
-            # The private setup was delivered; the bot may lack Manage Messages.
             pass
 
     @commands.command(
@@ -556,7 +595,7 @@ class Giveaways(commands.Cog):
             )
 
         row = await self.bot.db.fetchone(
-            "SELECT guild_id, channel_id, message_id, prize, ended "
+            "SELECT guild_id, channel_id, message_id, prize, description, ended "
             "FROM onyx_giveaways WHERE message_id=? AND guild_id=?",
             (message_id, ctx.guild.id)
         )
@@ -648,7 +687,14 @@ class Giveaways(commands.Cog):
                 if giveaway_message.embeds
                 else discord.Embed(
                     title="🎉 ONYX GIVEAWAY",
-                    description=f"**Prize**\n{row['prize']}",
+                    description=(
+                        f"## {row['prize']}"
+                        + (
+                            f"\n\n{row['description']}"
+                            if row["description"]
+                            else ""
+                        )
+                    ),
                     color=ACCENT
                 )
             )
@@ -666,7 +712,6 @@ class Giveaways(commands.Cog):
             discord.Forbidden,
             discord.HTTPException
         ):
-            # The winner is still recorded; announce them in the command channel.
             pass
 
         await channel.send(
@@ -687,13 +732,12 @@ class Giveaways(commands.Cog):
 
         rows = await self.bot.db.fetchall(
             "SELECT guild_id, channel_id, message_id, host_id, prize, "
-            "winner_count, ends_at "
+            "description, winner_count, ends_at "
             "FROM onyx_giveaways WHERE ended=0 AND ends_at<=?",
             (now,)
         )
 
         for row in rows:
-            # Mark first so reconnects or concurrent loop ticks cannot award twice.
             await self.bot.db.execute(
                 "UPDATE onyx_giveaways SET ended=1 "
                 "WHERE message_id=? AND ended=0",
@@ -751,16 +795,15 @@ class Giveaways(commands.Cog):
             if channel is None:
                 continue
 
-            count = len(entrants)
-
             embed = giveaway_embed(
                 row["prize"],
                 row["winner_count"],
                 row["host_id"],
                 row["ends_at"],
-                count,
+                len(entrants),
                 ended=True,
-                winners=winners
+                winners=winners,
+                description=row["description"]
             )
 
             try:
@@ -777,7 +820,6 @@ class Giveaways(commands.Cog):
                         f"You won **{row['prize']}**!",
                         allowed_mentions=discord.AllowedMentions(users=True)
                     )
-
                 else:
                     await channel.send(
                         f"🎁 The giveaway for **{row['prize']}** "
@@ -785,7 +827,6 @@ class Giveaways(commands.Cog):
                     )
 
             except discord.HTTPException:
-                # The giveaway record remains ended even if its message was deleted.
                 continue
 
     @finish_due.before_loop
